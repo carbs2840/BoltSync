@@ -2,7 +2,6 @@ package com.boltsync.app
 
 import android.Manifest
 import android.content.Context
-import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.LocationManager
@@ -15,9 +14,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Terminal
@@ -28,7 +29,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -92,44 +95,22 @@ fun BoltSyncApp(ble: WatchBleManager) {
         val missing = requiredPermissions.any {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing) {
-            permLauncher.launch(requiredPermissions)
-        }
+        if (missing) permLauncher.launch(requiredPermissions)
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("BoltSync — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                title = { Text("BoltSync v2 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },
         bottomBar = {
             NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Filled.Bluetooth, null) },
-                    label = { Text("Watch") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Filled.WbSunny, null) },
-                    label = { Text("Weather") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Filled.Wallpaper, null) },
-                    label = { Text("Dials") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Filled.Terminal, null) },
-                    label = { Text("Logs") }
-                )
+                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Filled.Bluetooth, null) }, label = { Text("Watch") })
+                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Filled.WbSunny, null) }, label = { Text("Weather") })
+                NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Filled.Wallpaper, null) }, label = { Text("Dials") })
+                NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 }, icon = { Icon(Icons.Filled.Terminal, null) }, label = { Text("Logs") })
             }
         }
     ) { padding ->
@@ -152,14 +133,19 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
     val devices by ble.scannedDevices.collectAsState()
     val battery by ble.battery.collectAsState()
     val firmware by ble.firmware.collectAsState()
+    val watchSpecs by ble.watchSpecs.collectAsState()
+    val currentDial by ble.currentDial.collectAsState()
     val savedMac = remember { ble.savedMac() }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Status: $connState", style = MaterialTheme.typography.titleMedium)
-                if (firmware.isNotEmpty()) Text("Firmware: $firmware")
-                if (battery != null) Text("Battery: $battery%")
+                if (firmware.isNotEmpty()) Text("Firmware: $firmware", fontSize = 13.sp)
+                if (battery != null) Text("Battery: $battery%", fontSize = 13.sp)
+                if (watchSpecs.isNotEmpty()) Text(watchSpecs, fontSize = 13.sp, color = Color(0xFF4FC3F7))
+                if (currentDial.isNotEmpty()) Text("Active Dial: $currentDial", fontSize = 13.sp, color = Color(0xFF81C784))
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!isConnected) {
                         Button(onClick = { if (isScanning) ble.stopScan() else ble.startScan() }) {
@@ -185,15 +171,20 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Quick Actions", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { ble.sendNormal(CyProtocol.packFindDevice()) }) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(modifier = Modifier.weight(1f), onClick = { ble.sendNormal(CyProtocol.packFindDevice()) }) {
                             Text("Find Watch")
                         }
-                        OutlinedButton(onClick = { ble.sendNormal(CyProtocol.packGetFunction()) }) {
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = { ble.sendNormal(CyProtocol.packGetFunction()) }) {
                             Text("Read Specs")
                         }
-                        OutlinedButton(onClick = { ble.sendNormal(CyProtocol.packGetAllDials()) }) {
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = { ble.sendNormal(CyProtocol.packGetAllDials()) }) {
                             Text("List Dials")
+                        }
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = { ble.sendNormal(CyProtocol.packGetBattery()) }) {
+                            Text("Read Battery")
                         }
                     }
                 }
@@ -203,9 +194,7 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(devices) { dev ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            ble.connect(dev.address, dev.name)
-                        }
+                        modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp).fillMaxWidth(),
@@ -225,7 +214,6 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
     }
 }
 
-@SuppressLint("MissingPermission")
 @Composable
 fun WeatherTab(ble: WatchBleManager) {
     val context = LocalContext.current
@@ -234,19 +222,13 @@ fun WeatherTab(ble: WatchBleManager) {
 
     var cityQuery by remember { mutableStateOf("") }
     var cityMatches by remember { mutableStateOf<List<WeatherService.CityMatch>>(emptyList()) }
-    var savedLocationLabel by remember {
-        mutableStateOf(prefs.getString("city_label", "Not set") ?: "Not set")
-    }
+    var savedLocationLabel by remember { mutableStateOf(prefs.getString("city_label", "Not set") ?: "Not set") }
     var statusText by remember { mutableStateOf("Choose GPS or search your city, then sync.") }
     var forecastDays by remember { mutableStateOf<List<CyProtocol.WeatherDay>>(emptyList()) }
     var isBusy by remember { mutableStateOf(false) }
 
     fun syncCoords(lat: Double, lon: Double, label: String) {
-        prefs.edit()
-            .putFloat("lat", lat.toFloat())
-            .putFloat("lon", lon.toFloat())
-            .putString("city_label", label)
-            .apply()
+        prefs.edit().putFloat("lat", lat.toFloat()).putFloat("lon", lon.toFloat()).putString("city_label", label).apply()
         savedLocationLabel = label
         WeatherSyncWorker.scheduleHourly(context)
 
@@ -277,14 +259,13 @@ fun WeatherTab(ble: WatchBleManager) {
                         Button(
                             enabled = !isBusy,
                             onClick = {
-                                val hasLoc = ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.ACCESS_COARSE_LOCATION
-                                ) == PackageManager.PERMISSION_GRANTED
+                                val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                                 if (!hasLoc) {
                                     statusText = "Grant Location permission on the Watch tab first."
                                     return@Button
                                 }
                                 val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                                @Suppress("MissingPermission")
                                 val loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                                     ?: lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                                 if (loc != null) {
@@ -314,7 +295,7 @@ fun WeatherTab(ble: WatchBleManager) {
                 OutlinedTextField(
                     value = cityQuery,
                     onValueChange = { cityQuery = it },
-                    label = { Text("Search City (e.g. Mumbai)") },
+                    label = { Text("Search City") },
                     modifier = Modifier.weight(1f),
                     singleLine = true
                 )
@@ -342,10 +323,7 @@ fun WeatherTab(ble: WatchBleManager) {
                     syncCoords(match.lat, match.lon, label)
                 }
             ) {
-                Text(
-                    "${match.name}, ${match.country} (${"%.2f".format(match.lat)}, ${"%.2f".format(match.lon)})",
-                    modifier = Modifier.padding(14.dp)
-                )
+                Text("${match.name}, ${match.country} (${"%.2f".format(match.lat)}, ${"%.2f".format(match.lon)})", modifier = Modifier.padding(14.dp))
             }
         }
 
@@ -353,10 +331,7 @@ fun WeatherTab(ble: WatchBleManager) {
             item { Text("Last Pushed 5-Day Forecast", style = MaterialTheme.typography.titleSmall) }
             items(forecastDays) { d ->
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Day +${d.dayIndex}")
                         Text("Type ${d.weatherType} | ${d.minTempC}°C – ${d.maxTempC}°C")
                     }
@@ -372,8 +347,20 @@ fun DialsTab(ble: WatchBleManager) {
     val scope = rememberCoroutineScope()
     val progress by ble.pushProgress.collectAsState()
     val pushStatus by ble.pushStatus.collectAsState()
-    var resolution by remember { mutableIntStateOf(454) }
+    val detectedRes by ble.detectedResolution.collectAsState()
+    val dialList by ble.dialList.collectAsState()
+    val currentDial by ble.currentDial.collectAsState()
+
+    var resolution by remember(detectedRes) { mutableIntStateOf(detectedRes) }
+    var theme by remember { mutableIntStateOf(0) }
+    var colorIdx by remember { mutableIntStateOf(0) }
+    var timePos by remember { mutableIntStateOf(0) }
+    var topMod by remember { mutableIntStateOf(1) }
+    var bottomMod by remember { mutableIntStateOf(2) }
     var localMsg by remember { mutableStateOf("") }
+
+    val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
+    val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
 
     fun getFileName(uri: Uri): String {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -382,6 +369,17 @@ fun DialsTab(ble: WatchBleManager) {
         }
         return "ClockCustom.bin"
     }
+
+    fun buildCustomPacket(changeBg: Boolean): ByteArray =
+        CyProtocol.packCustomDialConfig(
+            changeBg = changeBg,
+            useDefaultBg = false,
+            theme = theme,
+            color = colorIdx,
+            timePosition = timePos,
+            timeTop = topMod,
+            timeBottom = bottomMod
+        )
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -402,7 +400,7 @@ fun DialsTab(ble: WatchBleManager) {
             localMsg = "Uploading thumb (${pair.first.size / 1024} KB) + bg (${pair.second.size / 1024} KB)..."
             ble.pushWatchFaceFiles(
                 listOf("user_clock_thumb.bin" to pair.first, "user_clock_bg.bin" to pair.second),
-                applyCustomDialAfter = true
+                customDialPacket = buildCustomPacket(changeBg = true)
             )
         }
     }
@@ -419,50 +417,100 @@ fun DialsTab(ble: WatchBleManager) {
                 return@launch
             }
             localMsg = "Pushing dial $name (${bytes.size / 1024} KB)..."
-            ble.pushWatchFaceFiles(listOf(name to bytes), applyCustomDialAfter = false)
+            ble.pushWatchFaceFiles(listOf(name to bytes), customDialPacket = null)
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Custom Photo Wallpaper", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = resolution == 454,
-                        onClick = { resolution = 454 },
-                        label = { Text("454×454") }
-                    )
-                    FilterChip(
-                        selected = resolution == 466,
-                        onClick = { resolution = 466 },
-                        label = { Text("466×466") }
-                    )
-                }
-                Button(onClick = { photoPicker.launch("image/*") }) {
-                    Text("Pick Photo & Upload")
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Custom Dial Modules & Wallpaper", style = MaterialTheme.typography.titleMedium)
+
+                    Text("Resolution", fontSize = 12.sp, color = Color.Gray)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = resolution == 466, onClick = { resolution = 466 }, label = { Text("466×466") })
+                        FilterChip(selected = resolution == 454, onClick = { resolution = 454 }, label = { Text("454×454") })
+                    }
+
+                    Text("Style / Font (Theme)", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (0..4).forEach { i ->
+                            FilterChip(selected = theme == i, onClick = { theme = i }, label = { Text("Theme ${i + 1}") })
+                        }
+                    }
+
+                    Text("Text Color", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (0..6).forEach { i ->
+                            FilterChip(selected = colorIdx == i, onClick = { colorIdx = i }, label = { Text("Color ${i + 1}") })
+                        }
+                    }
+
+                    Text("Time Position", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        posNames.forEachIndexed { i, label ->
+                            FilterChip(selected = timePos == i, onClick = { timePos = i }, label = { Text(label) })
+                        }
+                    }
+
+                    Text("Top Module", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        modNames.forEachIndexed { i, label ->
+                            FilterChip(selected = topMod == i, onClick = { topMod = i }, label = { Text(label) })
+                        }
+                    }
+
+                    Text("Bottom Module", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        modNames.forEachIndexed { i, label ->
+                            FilterChip(selected = bottomMod == i, onClick = { bottomMod = i }, label = { Text(label) })
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { photoPicker.launch("image/*") }) {
+                            Text("Pick Photo & Upload")
+                        }
+                        OutlinedButton(onClick = { ble.sendNormal(buildCustomPacket(changeBg = false)) }) {
+                            Text("Apply Modules")
+                        }
+                    }
                 }
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Compiled Watch Face (.bin / Clock*)", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Push any compatible Actions ATS3085 Clock* watch-face binary directly over BLE.",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-                OutlinedButton(onClick = { binPicker.launch("*/*") }) {
-                    Text("Pick .bin Watch Face & Upload")
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Push Watch Face Binary (.bin / Clock*)", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = { binPicker.launch("*/*") }) {
+                        Text("Pick .bin Watch Face & Upload")
+                    }
                 }
             }
         }
 
-        if (localMsg.isNotEmpty()) Text(localMsg, fontSize = 13.sp)
-        if (pushStatus.isNotEmpty()) Text(pushStatus, fontSize = 13.sp, color = Color(0xFF81C784))
+        if (localMsg.isNotEmpty()) item { Text(localMsg, fontSize = 13.sp) }
+        if (pushStatus.isNotEmpty()) item { Text(pushStatus, fontSize = 13.sp, color = Color(0xFF81C784)) }
         progress?.let { p ->
-            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+            item { LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) }
+        }
+
+        if (dialList.isNotEmpty()) {
+            item { Text("Installed Watch Faces (Active: $currentDial)", style = MaterialTheme.typography.titleSmall) }
+            items(dialList.take(20)) { dialId ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        ble.sendNormal(CyProtocol.packSetCurrentDial(dialId))
+                    }
+                ) {
+                    Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(dialId, fontFamily = FontFamily.Monospace)
+                        Text(if (dialId == currentDial) "Active" else "Tap to Apply", color = Color(0xFF4FC3F7), fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
 }
@@ -470,6 +518,7 @@ fun DialsTab(ble: WatchBleManager) {
 @Composable
 fun LogsTab(ble: WatchBleManager) {
     val logs by ble.logs.collectAsState()
+    val clipboard = LocalClipboardManager.current
     var rawHex by remember { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -491,9 +540,18 @@ fun LogsTab(ble: WatchBleManager) {
                 }
             ) { Text("Send") }
         }
-        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text("Live BLE Console", style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { ble.clearLogs() }) { Text("Clear") }
+            Row {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(logs.joinToString("\n")))
+                }) { Text("Copy") }
+                TextButton(onClick = { ble.clearLogs() }) { Text("Clear") }
+            }
         }
         Card(modifier = Modifier.fillMaxSize()) {
             LazyColumn(modifier = Modifier.padding(10.dp)) {

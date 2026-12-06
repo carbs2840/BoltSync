@@ -59,8 +59,20 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _battery = MutableStateFlow<Int?>(null)
     val battery: StateFlow<Int?> = _battery
 
-    private val _firmware = MutableStateFlow<String>("")
+    private val _firmware = MutableStateFlow("")
     val firmware: StateFlow<String> = _firmware
+
+    private val _watchSpecs = MutableStateFlow("")
+    val watchSpecs: StateFlow<String> = _watchSpecs
+
+    private val _detectedResolution = MutableStateFlow(466)
+    val detectedResolution: StateFlow<Int> = _detectedResolution
+
+    private val _currentDial = MutableStateFlow("")
+    val currentDial: StateFlow<String> = _currentDial
+
+    private val _dialList = MutableStateFlow<List<String>>(emptyList())
+    val dialList: StateFlow<List<String>> = _dialList
 
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
@@ -76,7 +88,11 @@ class WatchBleManager private constructor(private val context: Context) {
     private var currentChunks: List<ByteArray> = emptyList()
     private var chunkIndex = 0
     private var isPushingDial = false
-    private var postPushCustomConfig = false
+    private var waitingForInitAck = false
+    private var waitingForVerify = false
+    private var postCustomDialPacket: ByteArray? = null
+
+    private val dialHexBuffer = StringBuilder()
 
     fun savedMac(): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MAC, null)
@@ -93,8 +109,7 @@ class WatchBleManager private constructor(private val context: Context) {
 
     fun log(msg: String) {
         mainHandler.post {
-            val next = (_logs.value + msg).takeLast(120)
-            _logs.value = next
+            _logs.value = (_logs.value + msg).takeLast(150)
         }
     }
 
@@ -146,7 +161,7 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     fun disconnect() {
-        isPushingDial = false
+        resetDialPushState()
         writeQueue.clear()
         isWriting = false
         gatt?.disconnect()
@@ -154,6 +169,13 @@ class WatchBleManager private constructor(private val context: Context) {
         gatt = null
         _isConnected.value = false
         _connState.value = "Disconnected"
+    }
+
+    private fun resetDialPushState() {
+        isPushingDial = false
+        waitingForInitAck = false
+        waitingForVerify = false
+        postCustomDialPacket = null
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -165,7 +187,7 @@ class WatchBleManager private constructor(private val context: Context) {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 _isConnected.value = false
                 _connState.value = "Disconnected ($status)"
-                isPushingDial = false
+                resetDialPushState()
                 writeQueue.clear()
                 isWriting = false
                 log("Disconnected (status=$status)")
@@ -219,7 +241,9 @@ class WatchBleManager private constructor(private val context: Context) {
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             isWriting = false
-            if (isPushingDial && characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()) {
+            if (isPushingDial && !waitingForInitAck && !waitingForVerify &&
+                characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()
+            ) {
                 sendNextDialChunk()
             } else {
                 drainWriteQueue()
@@ -335,7 +359,10 @@ class WatchBleManager private constructor(private val context: Context) {
         log("Queued Weather Switch + ${minOf(days.size, 5)} weather days")
     }
 
-    fun pushWatchFaceFiles(files: List<Pair<String, ByteArray>>, applyCustomDialAfter: Boolean = false) {
+    fun pushWatchFaceFiles(
+        files: List<Pair<String, ByteArray>>,
+        customDialPacket: ByteArray? = null
+    ) {
         if (!_isConnected.value) {
             log("Not connected; cannot push watch face")
             return
@@ -344,7 +371,7 @@ class WatchBleManager private constructor(private val context: Context) {
         pendingPushFiles.clear()
         pendingPushFiles.addAll(files)
         pushFileIndex = 0
-        postPushCustomConfig = applyCustomDialAfter
+        postCustomDialPacket = customDialPacket
         isPushingDial = true
         _pushProgress.value = 0f
         startCurrentFilePush()
@@ -352,26 +379,30 @@ class WatchBleManager private constructor(private val context: Context) {
 
     private fun startCurrentFilePush() {
         if (pushFileIndex >= pendingPushFiles.size) {
-            isPushingDial = false
+            val applyPkt = postCustomDialPacket
+            resetDialPushState()
             _pushProgress.value = 1f
             _pushStatus.value = "Watch face upload complete!"
             log("All watch face files uploaded!")
-            if (postPushCustomConfig) {
-                sendNormal(CyProtocol.packCustomDialConfig(changeBg = true, useDefaultBg = false))
+            if (applyPkt != null) {
+                mainHandler.postDelayed({ sendNormal(applyPkt) }, 250L)
             }
             return
         }
         val (name, bytes) = pendingPushFiles[pushFileIndex]
         currentChunks = CyProtocol.buildDialChunks(bytes, negotiatedMtu - 3)
         chunkIndex = 0
+        waitingForInitAck = true
+        waitingForVerify = false
         _pushStatus.value = "Initializing $name (${bytes.size / 1024} KB)..."
         log("Dial init: $name (${bytes.size} bytes, ${currentChunks.size} slices)")
         sendFileWrite(CyProtocol.buildDialInitPacket(name, bytes))
     }
 
     private fun sendNextDialChunk() {
-        if (!isPushingDial) return
+        if (!isPushingDial || waitingForInitAck || waitingForVerify) return
         if (chunkIndex >= currentChunks.size) {
+            waitingForVerify = true
             _pushStatus.value = "Verifying file ${pushFileIndex + 1}/${pendingPushFiles.size}..."
             sendFileWrite(CyProtocol.dialFinishPacket())
             return
@@ -387,44 +418,83 @@ class WatchBleManager private constructor(private val context: Context) {
 
     private fun handleNotify(uuid: UUID, value: ByteArray) {
         val hex = CyProtocol.bytesToHex(value)
-        log("RX <- $hex")
-        if (value.isEmpty()) return
-
-        if (uuid == CyProtocol.CHAR_NORMAL_NOTIFY) {
-            when (value[0].toInt() and 0xFF) {
+        if (uuid == CyProtocol.CHAR_NORMAL_NOTIFY && value.isNotEmpty()) {
+            val cmd = value[0].toInt() and 0xFF
+            if (cmd != CyProtocol.CMD_GET_ALL_DIAL) {
+                log("RX <- $hex")
+            }
+            when (cmd) {
                 CyProtocol.CMD_BATTERY -> if (value.size >= 2) {
                     _battery.value = value[1].toInt() and 0xFF
                 }
+                CyProtocol.CMD_DEVICE_FUNCTION -> if (value.size >= 5) {
+                    val resCode = value[4].toInt() and 0xFF
+                    val resPx = when (resCode) {
+                        10 -> "320×385"
+                        11 -> "410×502"
+                        12 -> "390×390"
+                        13 -> "466×466"
+                        14 -> "400×400"
+                        else -> "454×454"
+                    }
+                    _detectedResolution.value = if (resCode == 13) 466 else 454
+                    val customSupported = ((value[3].toInt() and 0xFF) and 1) == 1
+                    _watchSpecs.value = "Screen: $resPx (code $resCode) | Custom Dial: ${if (customSupported) "Yes" else "No"}"
+                }
+                CyProtocol.CMD_GET_ALL_DIAL -> if (value.size >= 19) {
+                    val totalPkts = value[1].toInt() and 0xFF
+                    val curPkt = value[2].toInt() and 0xFF
+                    val dialCount = (value[3].toInt() and 0xFF) + 1
+                    if (curPkt == 1) dialHexBuffer.clear()
+                    val part = value.copyOfRange(4, 19)
+                    dialHexBuffer.append(CyProtocol.bytesToHex(part))
+                    if (curPkt == totalPkts) {
+                        val full = dialHexBuffer.toString()
+                        val ids = mutableListOf<String>()
+                        val maxSlots = minOf(full.length / 8, dialCount)
+                        for (i in 0 until maxSlots) {
+                            val sub = full.substring(i * 8, i * 8 + 8)
+                            val rev = CyProtocol.bytesToHex(CyProtocol.hexToBytes(sub).reversedArray())
+                            ids.add(rev)
+                        }
+                        if (ids.isNotEmpty()) {
+                            _currentDial.value = ids[0]
+                            _dialList.value = ids.drop(1)
+                            log("Dials loaded: current=${ids[0]}, total=${ids.size - 1}")
+                        }
+                    }
+                }
             }
-        } else if (uuid == CyProtocol.CHAR_FILE_NOTIFY && isPushingDial) {
-            if (value.size >= 2 && (value[0].toInt() and 0xFF) == 0xBC) {
+        } else if (uuid == CyProtocol.CHAR_FILE_NOTIFY) {
+            log("RX <- $hex")
+            if (isPushingDial && value.size >= 2 && (value[0].toInt() and 0xFF) == 0xBC) {
                 val ops = value[1].toInt() and 0xFF
                 val err = if (value.size > 6) value[6].toInt() and 0xFF else 0
                 when (ops) {
-                    49 -> {
+                    49 -> if (waitingForInitAck) {
+                        waitingForInitAck = false
                         if (err == 0) {
                             log("Watch accepted init -> streaming chunks...")
                             sendNextDialChunk()
                         } else {
-                            isPushingDial = false
+                            resetDialPushState()
                             _pushStatus.value = "Rejected by watch (err=$err)"
                             _pushProgress.value = null
                         }
                     }
-                    50 -> {
-                        if (err != 0) {
-                            isPushingDial = false
-                            _pushStatus.value = "Chunk error ($err)"
-                            _pushProgress.value = null
-                        }
+                    50 -> if (err != 0) {
+                        resetDialPushState()
+                        _pushStatus.value = "Chunk error ($err)"
+                        _pushProgress.value = null
                     }
-                    51 -> {
+                    51 -> if (waitingForVerify) {
+                        waitingForVerify = false
                         if (err == 0) {
                             log("File ${pushFileIndex + 1} verified!")
                             pushFileIndex++
                             startCurrentFilePush()
                         } else {
-                            isPushingDial = false
+                            resetDialPushState()
                             _pushStatus.value = "Verify error ($err)"
                             _pushProgress.value = null
                         }
