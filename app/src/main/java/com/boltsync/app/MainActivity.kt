@@ -101,7 +101,7 @@ fun BoltSyncApp(ble: WatchBleManager) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("BoltSync v2 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                title = { Text("BoltSync v2.1 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },
@@ -388,8 +388,8 @@ fun DialsTab(ble: WatchBleManager) {
             val pair = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
-                    val bg = CyProtocol.buildJx3085sJpgBin(bmp, resolution, resolution)
-                    val thumb = CyProtocol.buildJx3085sJpgBin(bmp, 300, 300)
+                    val bg = CyProtocol.buildAbmBin(bmp, resolution, resolution)
+                    val thumb = CyProtocol.buildAbmBin(bmp, 300, 300)
                     thumb to bg
                 }
             }

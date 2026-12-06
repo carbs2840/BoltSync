@@ -34,17 +34,17 @@ jobs:
             grep -E "e: |ERROR:|FAILURE:|What went wrong|Exception" -A 5 build.log | tail -n 35
             exit 1
           }
-          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v2-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v2.1-debug.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: BoltSync-debug-apk
-          path: BoltSync-v2-debug.apk
+          path: BoltSync-v2.1-debug.apk
 
       - name: Publish Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0-${{ github.run_number }}
-          name: BoltSync v2.0 (Build ${{ github.run_number }})
-          files: BoltSync-v2-debug.apk
+          tag_name: v2.1-${{ github.run_number }}
+          name: BoltSync v2.1 (Build ${{ github.run_number }})
+          files: BoltSync-v2.1-debug.apk

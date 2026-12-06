@@ -33,7 +33,7 @@ class WatchBleManager private constructor(private val context: Context) {
 
     data class ScannedDevice(val name: String, val address: String, val rssi: Int)
 
-    private data class WriteOp(val service: UUID, val charUuid: UUID, val data: ByteArray)
+    private data class WriteOp(val service: UUID, val charUuid: UUID, val data: ByteArray, var retries: Int = 0)
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
@@ -217,11 +217,12 @@ class WatchBleManager private constructor(private val context: Context) {
                 log("Normal notify enabled")
                 enableNotify(g, CyProtocol.SERVICE_FILE, CyProtocol.CHAR_FILE_NOTIFY)
             } else if (charUuid == CyProtocol.CHAR_FILE_NOTIFY) {
-                log("File notify enabled -> Ready!")
+                log("File notify enabled -> Reading firmware...")
                 _isConnected.value = true
                 _connState.value = "Connected (${savedName()})"
-                readFirmware(g)
-                sendHandshakeAndSync()
+                if (!readFirmware(g)) {
+                    sendHandshakeAndSync()
+                }
             }
         }
 
@@ -269,12 +270,13 @@ class WatchBleManager private constructor(private val context: Context) {
             val fw = value.toString(Charsets.UTF_8).trim()
             _firmware.value = fw
             log("Firmware: $fw")
+            sendHandshakeAndSync()
         }
     }
 
-    private fun readFirmware(g: BluetoothGatt) {
+    private fun readFirmware(g: BluetoothGatt): Boolean {
         val ch = g.getService(CyProtocol.SERVICE_DEVICE_INFO)?.getCharacteristic(CyProtocol.CHAR_FIRMWARE_REV)
-        if (ch != null) g.readCharacteristic(ch)
+        return if (ch != null) g.readCharacteristic(ch) else false
     }
 
     private fun enableNotify(g: BluetoothGatt, serviceUuid: UUID, charUuid: UUID) {
@@ -309,14 +311,15 @@ class WatchBleManager private constructor(private val context: Context) {
     private fun drainWriteQueue() {
         val g = gatt ?: return
         if (isWriting || writeQueue.isEmpty()) return
-        val op = writeQueue.poll() ?: return
+        val op = writeQueue.peek() ?: return
         val ch = g.getService(op.service)?.getCharacteristic(op.charUuid) ?: run {
+            writeQueue.poll()
             log("Missing char ${op.charUuid}")
             drainWriteQueue()
             return
         }
         isWriting = true
-        if (!isPushingDial || op.data.size <= 32) {
+        if (op.retries == 0 && (!isPushingDial || op.data.size <= 32)) {
             log("TX -> ${CyProtocol.bytesToHex(op.data)}")
         }
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -329,9 +332,18 @@ class WatchBleManager private constructor(private val context: Context) {
             @Suppress("DEPRECATION")
             g.writeCharacteristic(ch)
         }
-        if (!ok) {
+        if (ok) {
+            writeQueue.poll()
+        } else {
             isWriting = false
-            log("Write failed for ${op.charUuid}")
+            if (op.retries < 4) {
+                op.retries++
+                mainHandler.postDelayed({ drainWriteQueue() }, 45L)
+            } else {
+                writeQueue.poll()
+                log("Write failed after retries for ${op.charUuid}")
+                drainWriteQueue()
+            }
         }
     }
 

@@ -235,22 +235,134 @@ object CyProtocol {
 
     fun dialFinishPacket(): ByteArray = hexToBytes("BC330000FFFF")
 
-    fun buildJx3085sJpgBin(bitmap: Bitmap, width: Int, height: Int, quality: Int = 92): ByteArray {
+    fun buildAbmBin(bitmap: Bitmap, width: Int, height: Int): ByteArray {
         val scaled = centerCropAndScale(bitmap, width, height)
-        val jpgStream = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, jpgStream)
-        val jpg = jpgStream.toByteArray()
-        val header = ByteArray(16)
-        header[0] = 9
-        header[1] = 1
-        val len = jpg.size
-        header[2] = (len and 0xFF).toByte()
-        header[3] = ((len shr 8) and 0xFF).toByte()
-        header[4] = ((len shr 16) and 0xFF).toByte()
-        header[5] = (height and 0xFF).toByte()
-        header[6] = (((height shr 8) and 0x0F) or ((width and 0x0F) shl 4)).toByte()
-        header[7] = ((width shr 4) and 0xFF).toByte()
-        return header + jpg
+        val totalPixels = width * height
+        val argb = IntArray(totalPixels)
+        scaled.getPixels(argb, 0, width, 0, 0, width, height)
+
+        // Adaptive RGB565 quantization to stay strictly under bmp2abm's 4000-color palette limit
+        val masks = intArrayOf(0xFFFF, 0xF7DE, 0xE71C, 0xC618, 0x8410)
+        var rgb565 = IntArray(totalPixels)
+        var palette = IntArray(0)
+        for (mask in masks) {
+            val set = HashSet<Int>(4096)
+            val candidate = IntArray(totalPixels)
+            for (i in 0 until totalPixels) {
+                val px = argb[i]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val c16 = (((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)) and mask
+                candidate[i] = c16
+                set.add(c16)
+            }
+            rgb565 = candidate
+            palette = set.toIntArray().sortedArray()
+            if (palette.size <= 3950) break
+        }
+
+        val colorCount = palette.size
+        val colorToIdx = HashMap<Int, Int>(colorCount * 2)
+        for (i in palette.indices) {
+            colorToIdx[palette[i]] = i + 1 // 1-based index (0 = transparent)
+        }
+        val indices = IntArray(totalPixels) { colorToIdx[rgb565[it]] ?: 1 }
+
+        val totalSyms = colorCount + 1
+        var bitsPerIndex = 1
+        while ((1 shl bitsPerIndex) < totalSyms && bitsPerIndex < 15) {
+            bitsPerIndex++
+        }
+        val minRun = ((bitsPerIndex + 7) / bitsPerIndex) + 1
+
+        val ab2 = ByteArrayOutputStream(totalPixels / 2 + 4096)
+        fun writeU16(v: Int) {
+            ab2.write(v and 0xFF)
+            ab2.write((v ushr 8) and 0xFF)
+        }
+
+        // 12-byte AB2 header (matches libpic_process.so bmp2abm)
+        writeU16((width and 0xFFF) or ((height and 0xF) shl 12))
+        writeU16((height ushr 4) and 0xFF)
+        writeU16(0)
+        writeU16(0x1500) // compressed RGB565 (format=5, AB2=0x1000)
+        writeU16(0) // alpha_color_cnt = 0
+        writeU16(colorCount)
+
+        // Sorted RGB565 palette
+        for (c in palette) {
+            writeU16(c)
+        }
+
+        // LSB-first bit writer for RLE stream
+        var bitBuf = 0
+        var bitPos = 0
+        fun writeBits(value: Int, count: Int) {
+            bitBuf = bitBuf or ((value and ((1 shl count) - 1)) shl bitPos)
+            bitPos += count
+            while (bitPos >= 16) {
+                writeU16(bitBuf and 0xFFFF)
+                bitBuf = bitBuf ushr 16
+                bitPos -= 16
+            }
+        }
+
+        var pos = 0
+        while (pos < totalPixels) {
+            val cur = indices[pos]
+            var run = 1
+            while (pos + run < totalPixels && indices[pos + run] == cur) {
+                run++
+            }
+            if (run >= minRun) {
+                var rem = run
+                while (rem > 0) {
+                    val chunk = minOf(128, rem)
+                    writeBits(chunk - 1, 8) // bit 7 = 0 -> repeat
+                    writeBits(cur, bitsPerIndex)
+                    rem -= chunk
+                }
+                pos += run
+            } else {
+                var litEnd = pos + 1
+                while (litEnd < totalPixels) {
+                    val v = indices[litEnd]
+                    var r2 = 1
+                    while (litEnd + r2 < totalPixels && indices[litEnd + r2] == v && r2 < minRun) {
+                        r2++
+                    }
+                    if (r2 >= minRun) break
+                    litEnd++
+                }
+                var curLit = pos
+                while (curLit < litEnd) {
+                    val chunk = minOf(128, litEnd - curLit)
+                    writeBits(0x80 or (chunk - 1), 8) // bit 7 = 1 -> literal
+                    for (k in 0 until chunk) {
+                        writeBits(indices[curLit + k], bitsPerIndex)
+                    }
+                    curLit += chunk
+                }
+                pos = litEnd
+            }
+        }
+        if (bitPos > 0) {
+            writeU16(bitBuf and 0xFFFF)
+        }
+
+        val ab2Bytes = ab2.toByteArray()
+        val wrapper = ByteArray(8)
+        wrapper[0] = 0x34
+        wrapper[1] = 0x01
+        val ab2Len = ab2Bytes.size
+        wrapper[2] = (ab2Len and 0xFF).toByte()
+        wrapper[3] = ((ab2Len ushr 8) and 0xFF).toByte()
+        wrapper[4] = ((ab2Len ushr 16) and 0xFF).toByte()
+        wrapper[5] = (width and 0xFF).toByte()
+        wrapper[6] = (((width ushr 8) and 0x0F) or ((height and 0x0F) shl 4)).toByte()
+        wrapper[7] = ((height ushr 4) and 0xFF).toByte()
+        return wrapper + ab2Bytes
     }
 
     private fun centerCropAndScale(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
