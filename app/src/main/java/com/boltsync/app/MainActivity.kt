@@ -1,0 +1,505 @@
+package com.boltsync.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.boltsync.app.ble.CyProtocol
+import com.boltsync.app.ble.WatchBleManager
+import com.boltsync.app.weather.WeatherService
+import com.boltsync.app.weather.WeatherSyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val ble = WatchBleManager.getInstance(this)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF4FC3F7),
+                    secondary = Color(0xFF81C784),
+                    background = Color(0xFF0E1116),
+                    surface = Color(0xFF171C24)
+                )
+            ) {
+                BoltSyncApp(ble)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BoltSyncApp(ble: WatchBleManager) {
+    val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    val requiredPermissions = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                add(Manifest.permission.BLUETOOTH)
+                add(Manifest.permission.BLUETOOTH_ADMIN)
+            }
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        val missing = requiredPermissions.any {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            permLauncher.launch(requiredPermissions)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("BoltSync — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Filled.Bluetooth, null) },
+                    label = { Text("Watch") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Filled.WbSunny, null) },
+                    label = { Text("Weather") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Filled.Wallpaper, null) },
+                    label = { Text("Dials") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    icon = { Icon(Icons.Filled.Terminal, null) },
+                    label = { Text("Logs") }
+                )
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            when (selectedTab) {
+                0 -> WatchTab(ble) { permLauncher.launch(requiredPermissions) }
+                1 -> WeatherTab(ble)
+                2 -> DialsTab(ble)
+                3 -> LogsTab(ble)
+            }
+        }
+    }
+}
+
+@Composable
+fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
+    val connState by ble.connState.collectAsState()
+    val isConnected by ble.isConnected.collectAsState()
+    val isScanning by ble.isScanning.collectAsState()
+    val devices by ble.scannedDevices.collectAsState()
+    val battery by ble.battery.collectAsState()
+    val firmware by ble.firmware.collectAsState()
+    val savedMac = remember { ble.savedMac() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Status: $connState", style = MaterialTheme.typography.titleMedium)
+                if (firmware.isNotEmpty()) Text("Firmware: $firmware")
+                if (battery != null) Text("Battery: $battery%")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!isConnected) {
+                        Button(onClick = { if (isScanning) ble.stopScan() else ble.startScan() }) {
+                            Text(if (isScanning) "Stop Scan" else "Scan BLE")
+                        }
+                        if (savedMac != null) {
+                            OutlinedButton(onClick = { ble.connect(savedMac, ble.savedName()) }) {
+                                Text("Reconnect")
+                            }
+                        }
+                    } else {
+                        OutlinedButton(onClick = { ble.disconnect() }) { Text("Disconnect") }
+                        Button(onClick = { ble.sendHandshakeAndSync() }) { Text("Sync Time & Info") }
+                    }
+                }
+                if (!isConnected) {
+                    TextButton(onClick = onRequestPerms) { Text("Grant Bluetooth & Location Permissions") }
+                }
+            }
+        }
+
+        if (isConnected) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Quick Actions", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { ble.sendNormal(CyProtocol.packFindDevice()) }) {
+                            Text("Find Watch")
+                        }
+                        OutlinedButton(onClick = { ble.sendNormal(CyProtocol.packGetFunction()) }) {
+                            Text("Read Specs")
+                        }
+                        OutlinedButton(onClick = { ble.sendNormal(CyProtocol.packGetAllDials()) }) {
+                            Text("List Dials")
+                        }
+                    }
+                }
+            }
+        } else {
+            Text("Nearby BLE Devices", style = MaterialTheme.typography.titleSmall)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(devices) { dev ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            ble.connect(dev.address, dev.name)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(dev.name, fontWeight = FontWeight.Medium)
+                                Text(dev.address, fontSize = 12.sp, color = Color.Gray)
+                            }
+                            Text("${dev.rssi} dBm", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+fun WeatherTab(ble: WatchBleManager) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("boltsync_prefs", ComponentActivity.MODE_PRIVATE) }
+
+    var cityQuery by remember { mutableStateOf("") }
+    var cityMatches by remember { mutableStateOf<List<WeatherService.CityMatch>>(emptyList()) }
+    var savedLocationLabel by remember {
+        mutableStateOf(prefs.getString("city_label", "Not set") ?: "Not set")
+    }
+    var statusText by remember { mutableStateOf("Choose GPS or search your city, then sync.") }
+    var forecastDays by remember { mutableStateOf<List<CyProtocol.WeatherDay>>(emptyList()) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    fun syncCoords(lat: Double, lon: Double, label: String) {
+        prefs.edit()
+            .putFloat("lat", lat.toFloat())
+            .putFloat("lon", lon.toFloat())
+            .putString("city_label", label)
+            .apply()
+        savedLocationLabel = label
+        WeatherSyncWorker.scheduleHourly(context)
+
+        scope.launch {
+            isBusy = true
+            statusText = "Fetching Open-Meteo forecast..."
+            try {
+                val res = WeatherService.fetchForecast(lat, lon)
+                forecastDays = res.days
+                ble.syncWeatherDays(res.days)
+                statusText = "Pushed to watch: ${res.summary}"
+            } catch (e: Exception) {
+                statusText = "Weather error: ${e.message}"
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Open-Meteo Weather Sync", style = MaterialTheme.typography.titleMedium)
+                    Text("Location: $savedLocationLabel", fontSize = 13.sp, color = Color(0xFF4FC3F7))
+                    Text(statusText, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !isBusy,
+                            onClick = {
+                                val hasLoc = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.ACCESS_COARSE_LOCATION
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!hasLoc) {
+                                    statusText = "Grant Location permission on the Watch tab first."
+                                    return@Button
+                                }
+                                val lm = context.getSystemService(ComponentActivity.LOCATION_SERVICE) as LocationManager
+                                val loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                                    ?: lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                                if (loc != null) {
+                                    syncCoords(loc.latitude, loc.longitude, "GPS (${"%.2f".format(loc.latitude)}, ${"%.2f".format(loc.longitude)})")
+                                } else {
+                                    statusText = "No cached GPS fix found—search your city below!"
+                                }
+                            }
+                        ) { Text("Use GPS") }
+
+                        OutlinedButton(
+                            enabled = !isBusy && !prefs.getFloat("lat", Float.NaN).isNaN(),
+                            onClick = {
+                                val lat = prefs.getFloat("lat", Float.NaN).toDouble()
+                                val lon = prefs.getFloat("lon", Float.NaN).toDouble()
+                                syncCoords(lat, lon, savedLocationLabel)
+                            }
+                        ) { Text("Sync Now") }
+                    }
+                    Text("Hourly background sync is enabled automatically once location is set.", fontSize = 11.sp, color = Color.Gray)
+                }
+            }
+        }
+
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = cityQuery,
+                    onValueChange = { cityQuery = it },
+                    label = { Text("Search City (e.g. Mumbai)") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                Button(
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                    onClick = {
+                        if (cityQuery.isBlank()) return@Button
+                        scope.launch {
+                            try {
+                                cityMatches = WeatherService.searchCity(cityQuery)
+                            } catch (e: Exception) {
+                                statusText = "Search error: ${e.message}"
+                            }
+                        }
+                    }
+                ) { Text("Find") }
+            }
+        }
+
+        items(cityMatches) { match ->
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable {
+                    val label = "${match.name}, ${match.country}"
+                    cityMatches = emptyList()
+                    syncCoords(match.lat, match.lon, label)
+                }
+            ) {
+                Text(
+                    "${match.name}, ${match.country} (${"%.2f".format(match.lat)}, ${"%.2f".format(match.lon)})",
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        }
+
+        if (forecastDays.isNotEmpty()) {
+            item { Text("Last Pushed 5-Day Forecast", style = MaterialTheme.typography.titleSmall) }
+            items(forecastDays) { d ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Day +${d.dayIndex}")
+                        Text("Type ${d.weatherType} | ${d.minTempC}°C – ${d.maxTempC}°C")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DialsTab(ble: WatchBleManager) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val progress by ble.pushProgress.collectAsState()
+    val pushStatus by ble.pushStatus.collectAsState()
+    var resolution by remember { mutableIntStateOf(454) }
+    var localMsg by remember { mutableStateOf("") }
+
+    fun getFileName(uri: Uri): String {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
+        }
+        return "ClockCustom.bin"
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            localMsg = "Packing ${resolution}x$resolution image..."
+            val pair = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
+                    val bg = CyProtocol.buildJx3085sJpgBin(bmp, resolution, resolution)
+                    val thumb = CyProtocol.buildJx3085sJpgBin(bmp, 300, 300)
+                    thumb to bg
+                }
+            }
+            if (pair == null) {
+                localMsg = "Failed to decode image"
+                return@launch
+            }
+            localMsg = "Uploading thumb (${pair.first.size / 1024} KB) + bg (${pair.second.size / 1024} KB)..."
+            ble.pushWatchFaceFiles(
+                listOf("user_clock_thumb.bin" to pair.first, "user_clock_bg.bin" to pair.second),
+                applyCustomDialAfter = true
+            )
+        }
+    }
+
+    val binPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val name = getFileName(uri)
+            val bytes = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                localMsg = "Failed to read file"
+                return@launch
+            }
+            localMsg = "Pushing dial $name (${bytes.size / 1024} KB)..."
+            ble.pushWatchFaceFiles(listOf(name to bytes), applyCustomDialAfter = false)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Custom Photo Wallpaper", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = resolution == 454,
+                        onClick = { resolution = 454 },
+                        label = { Text("454×454") }
+                    )
+                    FilterChip(
+                        selected = resolution == 466,
+                        onClick = { resolution = 466 },
+                        label = { Text("466×466") }
+                    )
+                }
+                Button(onClick = { photoPicker.launch("image/*") }) {
+                    Text("Pick Photo & Upload")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Compiled Watch Face (.bin / Clock*)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Push any compatible Actions ATS3085 Clock* watch-face binary directly over BLE.",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+                OutlinedButton(onClick = { binPicker.launch("*/*") }) {
+                    Text("Pick .bin Watch Face & Upload")
+                }
+            }
+        }
+
+        if (localMsg.isNotEmpty()) Text(localMsg, fontSize = 13.sp)
+        if (pushStatus.isNotEmpty()) Text(pushStatus, fontSize = 13.sp, color = Color(0xFF81C784))
+        progress?.let { p ->
+            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+fun LogsTab(ble: WatchBleManager) {
+    val logs by ble.logs.collectAsState()
+    var rawHex by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = rawHex,
+                onValueChange = { rawHex = it },
+                label = { Text("Raw Hex -> 6e400002") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Button(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                onClick = {
+                    val clean = rawHex.replace(" ", "").trim()
+                    if (clean.length >= 2 && clean.length % 2 == 0) {
+                        ble.sendNormal(CyProtocol.hexToBytes(clean))
+                    }
+                }
+            ) { Text("Send") }
+        }
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("Live BLE Console", style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { ble.clearLogs() }) { Text("Clear") }
+        }
+        Card(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(modifier = Modifier.padding(10.dp)) {
+                items(logs.reversed()) { line ->
+                    Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
