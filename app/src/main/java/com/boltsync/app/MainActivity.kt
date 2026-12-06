@@ -1,6 +1,7 @@
 package com.boltsync.app
 
 import android.Manifest
+import android.content.Context
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -229,7 +230,7 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
 fun WeatherTab(ble: WatchBleManager) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("boltsync_prefs", ComponentActivity.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("boltsync_prefs", Context.MODE_PRIVATE) }
 
     var cityQuery by remember { mutableStateOf("") }
     var cityMatches by remember { mutableStateOf<List<WeatherService.CityMatch>>(emptyList()) }
@@ -283,7 +284,7 @@ fun WeatherTab(ble: WatchBleManager) {
                                     statusText = "Grant Location permission on the Watch tab first."
                                     return@Button
                                 }
-                                val lm = context.getSystemService(ComponentActivity.LOCATION_SERVICE) as LocationManager
+                                val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
                                 val loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                                     ?: lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                                 if (loc != null) {
