@@ -61,6 +61,9 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _scannedDevices = MutableStateFlow<List<ScannedDevice>>(emptyList())
     val scannedDevices: StateFlow<List<ScannedDevice>> = _scannedDevices
 
+    private val _knownDevices = MutableStateFlow<List<ScannedDevice>>(emptyList())
+    val knownDevices: StateFlow<List<ScannedDevice>> = _knownDevices
+
     private val _battery = MutableStateFlow<Int?>(null)
     val battery: StateFlow<Int?> = _battery
 
@@ -112,6 +115,22 @@ class WatchBleManager private constructor(private val context: Context) {
             .apply()
     }
 
+    fun refreshKnownDevices() {
+        try {
+            val map = LinkedHashMap<String, ScannedDevice>()
+            bluetoothManager.getConnectedDevices(BluetoothProfile.GATT).forEach { dev ->
+                map[dev.address] = ScannedDevice(dev.name ?: "Connected BLE", dev.address, 0)
+            }
+            adapter?.bondedDevices?.forEach { dev ->
+                if (!map.containsKey(dev.address)) {
+                    map[dev.address] = ScannedDevice(dev.name ?: "Bonded Device", dev.address, 0)
+                }
+            }
+            _knownDevices.value = map.values.toList()
+        } catch (_: Exception) {
+        }
+    }
+
     fun log(msg: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             _logs.value = (_logs.value + msg).takeLast(150)
@@ -138,6 +157,7 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     fun startScan() {
+        refreshKnownDevices()
         val scanner = adapter?.bluetoothLeScanner ?: run {
             log("BLE scanner unavailable")
             return

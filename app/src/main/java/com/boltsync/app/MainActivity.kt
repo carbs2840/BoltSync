@@ -101,7 +101,7 @@ fun BoltSyncApp(ble: WatchBleManager) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("BoltSync v2.2 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                title = { Text("BoltSync v2.3 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },
@@ -131,6 +131,8 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
     val isConnected by ble.isConnected.collectAsState()
     val isScanning by ble.isScanning.collectAsState()
     val devices by ble.scannedDevices.collectAsState()
+    val knownDevices by ble.knownDevices.collectAsState()
+    LaunchedEffect(Unit) { ble.refreshKnownDevices() }
     val battery by ble.battery.collectAsState()
     val firmware by ble.firmware.collectAsState()
     val watchSpecs by ble.watchSpecs.collectAsState()
@@ -190,8 +192,25 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
                 }
             }
         } else {
-            Text("Nearby BLE Devices", style = MaterialTheme.typography.titleSmall)
+            Text("Paired / Nearby BLE Devices", style = MaterialTheme.typography.titleSmall)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(knownDevices) { dev ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(dev.name, fontWeight = FontWeight.Medium)
+                                Text(dev.address, fontSize = 12.sp, color = Color.Gray)
+                            }
+                            Text("Paired", fontSize = 12.sp, color = Color(0xFF81C784))
+                        }
+                    }
+                }
                 items(devices) { dev ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }

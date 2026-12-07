@@ -290,9 +290,24 @@ object CyProtocol {
         writeU16(0) // alpha_color_cnt = 0
         writeU16(colorCount)
 
-        // Sorted RGB565 palette
+        // Sorted palette: 24 bits per color (16-bit RGB565 + 8-bit 0x00), flushed to 16-bit word
+        var palBuf = 0
+        var palPos = 0
+        fun writePalBits(value: Int, count: Int) {
+            palBuf = palBuf or ((value and ((1 shl count) - 1)) shl palPos)
+            palPos += count
+            while (palPos >= 16) {
+                writeU16(palBuf and 0xFFFF)
+                palBuf = palBuf ushr 16
+                palPos -= 16
+            }
+        }
         for (c in palette) {
-            writeU16(c)
+            writePalBits(c, 16)
+            writePalBits(0, 8)
+        }
+        if (palPos > 0) {
+            writeU16(palBuf and 0xFFFF)
         }
 
         // LSB-first bit writer for RLE stream
