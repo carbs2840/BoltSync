@@ -70,6 +70,15 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _firmware = MutableStateFlow("")
     val firmware: StateFlow<String> = _firmware
 
+    private val _modelNumber = MutableStateFlow("")
+    val modelNumber: StateFlow<String> = _modelNumber
+
+    private val _hardwareRev = MutableStateFlow("")
+    val hardwareRev: StateFlow<String> = _hardwareRev
+
+    private val _softwareRev = MutableStateFlow("")
+    val softwareRev: StateFlow<String> = _softwareRev
+
     private val _watchSpecs = MutableStateFlow("")
     val watchSpecs: StateFlow<String> = _watchSpecs
 
@@ -101,6 +110,14 @@ class WatchBleManager private constructor(private val context: Context) {
     private var postCustomDialPacket: ByteArray? = null
 
     private val dialHexBuffer = StringBuilder()
+    private val infoChars = listOf(
+        CyProtocol.CHAR_FIRMWARE_REV,
+        CyProtocol.CHAR_MODEL_NUM,
+        CyProtocol.CHAR_HW_REV,
+        CyProtocol.CHAR_SW_REV
+    )
+    private var infoStep = 0
+    private var runHandshakeAfterInfo = false
 
     fun savedMac(): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MAC, null)
@@ -206,6 +223,33 @@ class WatchBleManager private constructor(private val context: Context) {
         gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
     }
 
+    fun refreshWatchFirmwareInfo() {
+        val g = gatt ?: return
+        if (!_isConnected.value) return
+        readDeviceInfoChain(g, handshakeAfter = false)
+    }
+
+    private fun readDeviceInfoChain(g: BluetoothGatt, handshakeAfter: Boolean) {
+        infoStep = 0
+        runHandshakeAfterInfo = handshakeAfter
+        readNextInfoStep(g)
+    }
+
+    private fun readNextInfoStep(g: BluetoothGatt) {
+        val svc = g.getService(CyProtocol.SERVICE_DEVICE_INFO)
+        while (infoStep < infoChars.size) {
+            val uuid = infoChars[infoStep++]
+            val ch = svc?.getCharacteristic(uuid)
+            if (ch != null && g.readCharacteristic(ch)) return
+        }
+        if (runHandshakeAfterInfo) {
+            runHandshakeAfterInfo = false
+            sendHandshakeAndSync()
+        } else {
+            sendNormal(CyProtocol.packGetFunction())
+        }
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             mainHandler.post {
@@ -252,12 +296,10 @@ class WatchBleManager private constructor(private val context: Context) {
                     log("Normal notify enabled")
                     enableNotify(g, CyProtocol.SERVICE_FILE, CyProtocol.CHAR_FILE_NOTIFY)
                 } else if (charUuid == CyProtocol.CHAR_FILE_NOTIFY) {
-                    log("File notify enabled -> Reading firmware...")
+                    log("File notify enabled -> Reading device info...")
                     _isConnected.value = true
                     _connState.value = "Connected (${savedName()})"
-                    if (!readFirmware(g)) {
-                        sendHandshakeAndSync()
-                    }
+                    readDeviceInfoChain(g, handshakeAfter = true)
                 }
             }
         }
@@ -268,13 +310,13 @@ class WatchBleManager private constructor(private val context: Context) {
             value: ByteArray,
             status: Int
         ) {
-            mainHandler.post { handleCharRead(characteristic.uuid, value) }
+            mainHandler.post { handleCharRead(g, characteristic.uuid, value) }
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             val v = characteristic.value ?: byteArrayOf()
-            mainHandler.post { handleCharRead(characteristic.uuid, v) }
+            mainHandler.post { handleCharRead(g, characteristic.uuid, v) }
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -305,18 +347,15 @@ class WatchBleManager private constructor(private val context: Context) {
         }
     }
 
-    private fun handleCharRead(uuid: UUID, value: ByteArray) {
-        if (uuid == CyProtocol.CHAR_FIRMWARE_REV) {
-            val fw = value.toString(Charsets.UTF_8).trim()
-            _firmware.value = fw
-            log("Firmware: $fw")
-            sendHandshakeAndSync()
+    private fun handleCharRead(g: BluetoothGatt, uuid: UUID, value: ByteArray) {
+        val text = value.toString(Charsets.UTF_8).trim()
+        when (uuid) {
+            CyProtocol.CHAR_FIRMWARE_REV -> { _firmware.value = text; log("Firmware: $text") }
+            CyProtocol.CHAR_MODEL_NUM -> { _modelNumber.value = text; log("Model: $text") }
+            CyProtocol.CHAR_HW_REV -> { _hardwareRev.value = text; log("Hardware: $text") }
+            CyProtocol.CHAR_SW_REV -> { _softwareRev.value = text; log("Software: $text") }
         }
-    }
-
-    private fun readFirmware(g: BluetoothGatt): Boolean {
-        val ch = g.getService(CyProtocol.SERVICE_DEVICE_INFO)?.getCharacteristic(CyProtocol.CHAR_FIRMWARE_REV)
-        return if (ch != null) g.readCharacteristic(ch) else false
+        readNextInfoStep(g)
     }
 
     private fun enableNotify(g: BluetoothGatt, serviceUuid: UUID, charUuid: UUID) {
@@ -489,9 +528,7 @@ class WatchBleManager private constructor(private val context: Context) {
         val hex = CyProtocol.bytesToHex(value)
         if (uuid == CyProtocol.CHAR_NORMAL_NOTIFY && value.isNotEmpty()) {
             val cmd = value[0].toInt() and 0xFF
-            if (cmd != CyProtocol.CMD_GET_ALL_DIAL) {
-                log("RX <- $hex")
-            }
+            if (cmd != CyProtocol.CMD_GET_ALL_DIAL) log("RX <- $hex")
             when (cmd) {
                 CyProtocol.CMD_BATTERY -> if (value.size >= 2) {
                     _battery.value = value[1].toInt() and 0xFF
@@ -515,16 +552,14 @@ class WatchBleManager private constructor(private val context: Context) {
                     val curPkt = value[2].toInt() and 0xFF
                     val dialCount = (value[3].toInt() and 0xFF) + 1
                     if (curPkt == 1) dialHexBuffer.clear()
-                    val part = value.copyOfRange(4, 19)
-                    dialHexBuffer.append(CyProtocol.bytesToHex(part))
+                    dialHexBuffer.append(CyProtocol.bytesToHex(value.copyOfRange(4, 19)))
                     if (curPkt == totalPkts) {
                         val full = dialHexBuffer.toString()
                         val ids = mutableListOf<String>()
                         val maxSlots = minOf(full.length / 8, dialCount)
                         for (i in 0 until maxSlots) {
                             val sub = full.substring(i * 8, i * 8 + 8)
-                            val rev = CyProtocol.bytesToHex(CyProtocol.hexToBytes(sub).reversedArray())
-                            ids.add(rev)
+                            ids.add(CyProtocol.bytesToHex(CyProtocol.hexToBytes(sub).reversedArray()))
                         }
                         if (ids.isNotEmpty()) {
                             _currentDial.value = ids[0]

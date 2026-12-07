@@ -2,6 +2,7 @@ package com.boltsync.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.LocationManager
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.WbSunny
@@ -37,13 +40,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.boltsync.app.ble.CyProtocol
 import com.boltsync.app.ble.WatchBleManager
+import com.boltsync.app.update.UpdateChecker
 import com.boltsync.app.weather.WeatherService
 import com.boltsync.app.weather.WeatherSyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,16 +107,17 @@ fun BoltSyncApp(ble: WatchBleManager) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("BoltSync v2.3 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                title = { Text("BoltSync v${BuildConfig.VERSION_NAME} — Invincible Plus", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },
         bottomBar = {
             NavigationBar {
-                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Filled.Bluetooth, null) }, label = { Text("Watch") })
-                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Filled.WbSunny, null) }, label = { Text("Weather") })
-                NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Filled.Wallpaper, null) }, label = { Text("Dials") })
-                NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 }, icon = { Icon(Icons.Filled.Terminal, null) }, label = { Text("Logs") })
+                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Filled.Bluetooth, null) }, label = { Text("Watch", fontSize = 11.sp, maxLines = 1) })
+                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Filled.WbSunny, null) }, label = { Text("Weather", fontSize = 11.sp, maxLines = 1) })
+                NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Filled.Wallpaper, null) }, label = { Text("Dials", fontSize = 11.sp, maxLines = 1) })
+                NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 }, icon = { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings", fontSize = 11.sp, maxLines = 1) })
+                NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 }, icon = { Icon(Icons.Filled.Terminal, null) }, label = { Text("Logs", fontSize = 11.sp, maxLines = 1) })
             }
         }
     ) { padding ->
@@ -119,7 +126,8 @@ fun BoltSyncApp(ble: WatchBleManager) {
                 0 -> WatchTab(ble) { permLauncher.launch(requiredPermissions) }
                 1 -> WeatherTab(ble)
                 2 -> DialsTab(ble)
-                3 -> LogsTab(ble)
+                3 -> SettingsTab(ble)
+                4 -> LogsTab(ble)
             }
         }
     }
@@ -132,12 +140,13 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
     val isScanning by ble.isScanning.collectAsState()
     val devices by ble.scannedDevices.collectAsState()
     val knownDevices by ble.knownDevices.collectAsState()
-    LaunchedEffect(Unit) { ble.refreshKnownDevices() }
     val battery by ble.battery.collectAsState()
     val firmware by ble.firmware.collectAsState()
     val watchSpecs by ble.watchSpecs.collectAsState()
     val currentDial by ble.currentDial.collectAsState()
     val savedMac = remember { ble.savedMac() }
+
+    LaunchedEffect(Unit) { ble.refreshKnownDevices() }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -160,7 +169,7 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
                         }
                     } else {
                         OutlinedButton(onClick = { ble.disconnect() }) { Text("Disconnect") }
-                        Button(onClick = { ble.sendHandshakeAndSync() }) { Text("Sync Time & Info") }
+                        Button(onClick = { ble.sendHandshakeAndSync() }) { Text("Sync All") }
                     }
                 }
                 if (!isConnected) {
@@ -195,9 +204,7 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
             Text("Paired / Nearby BLE Devices", style = MaterialTheme.typography.titleSmall)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(knownDevices) { dev ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }
-                    ) {
+                    Card(modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }) {
                         Row(
                             modifier = Modifier.padding(14.dp).fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -212,9 +219,7 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
                     }
                 }
                 items(devices) { dev ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }
-                    ) {
+                    Card(modifier = Modifier.fillMaxWidth().clickable { ble.connect(dev.address, dev.name) }) {
                         Row(
                             modifier = Modifier.padding(14.dp).fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,7 +408,7 @@ fun DialsTab(ble: WatchBleManager) {
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            localMsg = "Packing ${resolution}x$resolution image..."
+            localMsg = "Packing ${resolution}x$resolution ABM image..."
             val pair = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
@@ -528,6 +533,150 @@ fun DialsTab(ble: WatchBleManager) {
                         Text(dialId, fontFamily = FontFamily.Monospace)
                         Text(if (dialId == currentDial) "Active" else "Tap to Apply", color = Color(0xFF4FC3F7), fontSize = 12.sp)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsTab(ble: WatchBleManager) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("boltsync_prefs", Context.MODE_PRIVATE) }
+
+    val isConnected by ble.isConnected.collectAsState()
+    val firmware by ble.firmware.collectAsState()
+    val modelNumber by ble.modelNumber.collectAsState()
+    val hardwareRev by ble.hardwareRev.collectAsState()
+    val softwareRev by ble.softwareRev.collectAsState()
+    val watchSpecs by ble.watchSpecs.collectAsState()
+
+    var repoInput by remember { mutableStateOf(prefs.getString("gh_repo", "") ?: "") }
+    var tokenInput by remember { mutableStateOf(prefs.getString("gh_token", "") ?: "") }
+    var updateStatus by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})") }
+    var latestRelease by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    fun installApk(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            updateStatus = "Allow 'Install unknown apps' for BoltSync, then tap Download & Install again."
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("BoltSync App Update", style = MaterialTheme.typography.titleMedium)
+                    Text(updateStatus, fontSize = 13.sp, color = Color(0xFF4FC3F7))
+
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text("GitHub Repo (e.g. username/BoltSync)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("GitHub Token (leave blank if repo is Public)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !isBusy && repoInput.contains("/"),
+                            onClick = {
+                                prefs.edit()
+                                    .putString("gh_repo", repoInput.trim())
+                                    .putString("gh_token", tokenInput.trim())
+                                    .apply()
+                                scope.launch {
+                                    isBusy = true
+                                    updateStatus = "Checking GitHub Releases..."
+                                    try {
+                                        val rel = UpdateChecker.fetchLatestRelease(repoInput, tokenInput.ifBlank { null })
+                                        latestRelease = rel
+                                        updateStatus = "Latest: ${rel.releaseName} (${rel.tagName})"
+                                    } catch (e: Exception) {
+                                        updateStatus = "Check failed: ${e.message}"
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            }
+                        ) { Text("Check Update") }
+
+                        latestRelease?.let { rel ->
+                            OutlinedButton(
+                                enabled = !isBusy,
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        downloadProgress = 0f
+                                        updateStatus = "Downloading ${rel.apkFileName}..."
+                                        try {
+                                            val dest = File(context.cacheDir, rel.apkFileName)
+                                            UpdateChecker.downloadApk(rel, dest, tokenInput.ifBlank { null }) { p ->
+                                                downloadProgress = p
+                                            }
+                                            updateStatus = "Downloaded! Launching installer..."
+                                            installApk(dest)
+                                        } catch (e: Exception) {
+                                            updateStatus = "Download failed: ${e.message}"
+                                        } finally {
+                                            isBusy = false
+                                            downloadProgress = null
+                                        }
+                                    }
+                                }
+                            ) { Text("Download & Install") }
+                        }
+                    }
+
+                    downloadProgress?.let { p ->
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Watch Firmware", style = MaterialTheme.typography.titleMedium)
+                    Text("Status: ${if (isConnected) "Connected" else "Not connected"}", fontSize = 13.sp)
+                    if (modelNumber.isNotEmpty()) Text("Model: $modelNumber", fontSize = 13.sp)
+                    if (firmware.isNotEmpty()) Text("Firmware: $firmware", fontSize = 13.sp, color = Color(0xFF81C784))
+                    if (hardwareRev.isNotEmpty()) Text("Hardware: $hardwareRev", fontSize = 13.sp)
+                    if (softwareRev.isNotEmpty()) Text("Software: $softwareRev", fontSize = 13.sp)
+                    if (watchSpecs.isNotEmpty()) Text(watchSpecs, fontSize = 13.sp, color = Color(0xFF4FC3F7))
+
+                    Button(
+                        enabled = isConnected,
+                        onClick = { ble.refreshWatchFirmwareInfo() }
+                    ) { Text("Check Watch Firmware") }
+
+                    Text(
+                        "Fire-Boltt's official OTA firmware server is offline and no standalone OTA binaries exist publicly. Flashing unverified firmware files is disabled to protect your watch from bricking.",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
                 }
             }
         }

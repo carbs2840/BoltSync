@@ -9,10 +9,10 @@ import java.util.UUID
 
 object CyProtocol {
     val SERVICE_DEVICE_INFO: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+    val CHAR_MODEL_NUM: UUID = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
     val CHAR_FIRMWARE_REV: UUID = UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb")
-
-    val SERVICE_BATTERY: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
-    val CHAR_BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+    val CHAR_HW_REV: UUID = UUID.fromString("00002a27-0000-1000-8000-00805f9b34fb")
+    val CHAR_SW_REV: UUID = UUID.fromString("00002a28-0000-1000-8000-00805f9b34fb")
 
     val SERVICE_NORMAL: UUID = UUID.fromString("6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E")
     val CHAR_NORMAL_WRITE: UUID = UUID.fromString("6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -31,15 +31,12 @@ object CyProtocol {
     const val CMD_WEATHER_SWITCH = 25
     const val CMD_WEATHER_DATA = 26
     const val CMD_FIND_DEVICE = 80
-    const val CMD_START_SYNC = 98
-    const val CMD_STOP_SYNC = 99
     const val CMD_CUSTOM_DIAL = 102
     const val CMD_GET_ALL_DIAL = 103
     const val CMD_SET_CURRENT_DIAL = 104
     const val CMD_DELETE_PUSH_DIAL = 107
     const val CMD_DEVICE_FUNCTION = 108
 
-    const val OPS_READ = 1
     const val OPS_WRITE = 2
 
     data class WeatherDay(
@@ -54,9 +51,7 @@ object CyProtocol {
 
     fun crc8Sum(data: ByteArray, length: Int = data.size - 1): Byte {
         var sum = 0
-        for (i in 0 until length) {
-            sum += data[i].toInt() and 0xFF
-        }
+        for (i in 0 until length) sum += data[i].toInt() and 0xFF
         return (sum and 0xFF).toByte()
     }
 
@@ -78,9 +73,7 @@ object CyProtocol {
         out[0] = cmdId.toByte()
         if (opsType != null) {
             out[1] = opsType.toByte()
-            if (payload.isNotEmpty()) {
-                System.arraycopy(payload, 0, out, 2, payload.size)
-            }
+            if (payload.isNotEmpty()) System.arraycopy(payload, 0, out, 2, payload.size)
         } else if (payload.isNotEmpty()) {
             System.arraycopy(payload, 0, out, 1, payload.size)
         }
@@ -95,46 +88,46 @@ object CyProtocol {
 
     fun packDateTimeNow(): ByteArray {
         val cal = Calendar.getInstance()
-        val payload = byteArrayOf(
-            toBcd(cal.get(Calendar.YEAR) - 2000),
-            toBcd(cal.get(Calendar.MONTH) + 1),
-            toBcd(cal.get(Calendar.DAY_OF_MONTH)),
-            toBcd(cal.get(Calendar.HOUR_OF_DAY)),
-            toBcd(cal.get(Calendar.MINUTE)),
-            toBcd(cal.get(Calendar.SECOND))
+        return packCommand(
+            CMD_DATE_TIME, null,
+            byteArrayOf(
+                toBcd(cal.get(Calendar.YEAR) - 2000),
+                toBcd(cal.get(Calendar.MONTH) + 1),
+                toBcd(cal.get(Calendar.DAY_OF_MONTH)),
+                toBcd(cal.get(Calendar.HOUR_OF_DAY)),
+                toBcd(cal.get(Calendar.MINUTE)),
+                toBcd(cal.get(Calendar.SECOND))
+            )
         )
-        return packCommand(CMD_DATE_TIME, null, payload)
     }
 
     fun packAuthBind(): ByteArray = packCommand(CMD_AUTH_BIND)
     fun packDeviceTypeAndroid(): ByteArray = packCommand(CMD_DEVICE_TYPE, null, byteArrayOf(2))
-    fun packStartSync(): ByteArray = packCommand(CMD_START_SYNC)
-    fun packStopSync(): ByteArray = packCommand(CMD_STOP_SYNC)
     fun packGetBattery(): ByteArray = packCommand(CMD_BATTERY)
     fun packGetFunction(): ByteArray = packCommand(CMD_DEVICE_FUNCTION)
     fun packGetAllDials(): ByteArray = packCommand(CMD_GET_ALL_DIAL)
     fun packFindDevice(): ByteArray = packCommand(CMD_FIND_DEVICE, null, byteArrayOf(85, -86))
 
-    fun packWeatherSwitch(enable: Boolean = true, unitC: Boolean = true): ByteArray {
-        val payload = byteArrayOf(if (enable) 1 else 2, if (unitC) 1 else 0)
-        return packCommand(CMD_WEATHER_SWITCH, OPS_WRITE, payload)
-    }
+    fun packWeatherSwitch(enable: Boolean = true, unitC: Boolean = true): ByteArray =
+        packCommand(CMD_WEATHER_SWITCH, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, if (unitC) 1 else 0))
 
     fun packWeatherData(day: WeatherDay): ByteArray {
         val ts = day.midnightEpochSec
-        val payload = byteArrayOf(
-            day.dayIndex.toByte(),
-            (ts and 0xFF).toByte(),
-            ((ts shr 8) and 0xFF).toByte(),
-            ((ts shr 16) and 0xFF).toByte(),
-            ((ts shr 24) and 0xFF).toByte(),
-            day.weatherType.toByte(),
-            day.minTempC.toByte(),
-            day.maxTempC.toByte(),
-            day.humidity.coerceIn(0, 100).toByte(),
-            if (day.needUmbrella) 1 else 0
+        return packCommand(
+            CMD_WEATHER_DATA, null,
+            byteArrayOf(
+                day.dayIndex.toByte(),
+                (ts and 0xFF).toByte(),
+                ((ts shr 8) and 0xFF).toByte(),
+                ((ts shr 16) and 0xFF).toByte(),
+                ((ts shr 24) and 0xFF).toByte(),
+                day.weatherType.toByte(),
+                day.minTempC.toByte(),
+                day.maxTempC.toByte(),
+                day.humidity.coerceIn(0, 100).toByte(),
+                if (day.needUmbrella) 1 else 0
+            )
         )
-        return packCommand(CMD_WEATHER_DATA, null, payload)
     }
 
     fun packCustomDialConfig(
@@ -145,8 +138,9 @@ object CyProtocol {
         timePosition: Int = 0,
         timeTop: Int = 0,
         timeBottom: Int = 0
-    ): ByteArray {
-        val payload = byteArrayOf(
+    ): ByteArray = packCommand(
+        CMD_CUSTOM_DIAL, OPS_WRITE,
+        byteArrayOf(
             if (changeBg) 1 else 0,
             if (useDefaultBg) 1 else 0,
             theme.toByte(),
@@ -155,18 +149,10 @@ object CyProtocol {
             timeTop.toByte(),
             timeBottom.toByte()
         )
-        return packCommand(CMD_CUSTOM_DIAL, OPS_WRITE, payload)
-    }
+    )
 
-    fun packSetCurrentDial(dialHex: String): ByteArray {
-        val raw = hexToBytes(dialHex).reversedArray()
-        return packCommand(CMD_SET_CURRENT_DIAL, null, raw)
-    }
-
-    fun packDeleteDial(dialHex: String): ByteArray {
-        val raw = hexToBytes(dialHex).reversedArray()
-        return packCommand(CMD_DELETE_PUSH_DIAL, null, raw)
-    }
+    fun packSetCurrentDial(dialHex: String): ByteArray =
+        packCommand(CMD_SET_CURRENT_DIAL, null, hexToBytes(dialHex).reversedArray())
 
     fun buildDialInitPacket(dialResName: String, fileBytes: ByteArray): ByteArray {
         val nameBytes = dialResName.toByteArray(Charsets.US_ASCII)
@@ -185,8 +171,6 @@ object CyProtocol {
         val fileCrc = crc16Modbus(fileBytes)
         out[11] = (fileCrc and 0xFF).toByte()
         out[12] = ((fileCrc shr 8) and 0xFF).toByte()
-        out[13] = 0
-        out[14] = 0
         out[15] = nameBytes.size.toByte()
         System.arraycopy(nameBytes, 0, out, 16, nameBytes.size)
         val inner = out.copyOfRange(6, 6 + innerLen)
@@ -214,8 +198,7 @@ object CyProtocol {
             blockIdx++
             block[6] = (blockIdx and 0xFF).toByte()
             block[7] = ((blockIdx shr 8) and 0xFF).toByte()
-            val dataOnly = block.copyOfRange(8, 8 + len)
-            val crc = crc16Modbus(dataOnly)
+            val crc = crc16Modbus(block.copyOfRange(8, 8 + len))
             block[4] = (crc and 0xFF).toByte()
             block[5] = ((crc shr 8) and 0xFF).toByte()
             frames.add(block)
@@ -241,7 +224,6 @@ object CyProtocol {
         val argb = IntArray(totalPixels)
         scaled.getPixels(argb, 0, width, 0, 0, width, height)
 
-        // Adaptive RGB565 quantization to stay strictly under bmp2abm's 4000-color palette limit
         val masks = intArrayOf(0xFFFF, 0xF7DE, 0xE71C, 0xC618, 0x8410)
         var rgb565 = IntArray(totalPixels)
         var palette = IntArray(0)
@@ -264,16 +246,12 @@ object CyProtocol {
 
         val colorCount = palette.size
         val colorToIdx = HashMap<Int, Int>(colorCount * 2)
-        for (i in palette.indices) {
-            colorToIdx[palette[i]] = i + 1 // 1-based index (0 = transparent)
-        }
+        for (i in palette.indices) colorToIdx[palette[i]] = i + 1
         val indices = IntArray(totalPixels) { colorToIdx[rgb565[it]] ?: 1 }
 
         val totalSyms = colorCount + 1
         var bitsPerIndex = 1
-        while ((1 shl bitsPerIndex) < totalSyms && bitsPerIndex < 15) {
-            bitsPerIndex++
-        }
+        while ((1 shl bitsPerIndex) < totalSyms && bitsPerIndex < 15) bitsPerIndex++
         val minRun = ((bitsPerIndex + 7) / bitsPerIndex) + 1
 
         val ab2 = ByteArrayOutputStream(totalPixels / 2 + 4096)
@@ -282,15 +260,14 @@ object CyProtocol {
             ab2.write((v ushr 8) and 0xFF)
         }
 
-        // 12-byte AB2 header (matches libpic_process.so bmp2abm)
         writeU16((width and 0xFFF) or ((height and 0xF) shl 12))
         writeU16((height ushr 4) and 0xFF)
         writeU16(0)
-        writeU16(0x1500) // compressed RGB565 (format=5, AB2=0x1000)
-        writeU16(0) // alpha_color_cnt = 0
+        writeU16(0x1500)
+        writeU16(0)
         writeU16(colorCount)
 
-        // Sorted palette: 24 bits per color (16-bit RGB565 + 8-bit 0x00), flushed to 16-bit word
+        // 24-bit per normal color (16-bit RGB565 + 8-bit 0x00), flushed to 16-bit word
         var palBuf = 0
         var palPos = 0
         fun writePalBits(value: Int, count: Int) {
@@ -306,11 +283,8 @@ object CyProtocol {
             writePalBits(c, 16)
             writePalBits(0, 8)
         }
-        if (palPos > 0) {
-            writeU16(palBuf and 0xFFFF)
-        }
+        if (palPos > 0) writeU16(palBuf and 0xFFFF)
 
-        // LSB-first bit writer for RLE stream
         var bitBuf = 0
         var bitPos = 0
         fun writeBits(value: Int, count: Int) {
@@ -327,14 +301,12 @@ object CyProtocol {
         while (pos < totalPixels) {
             val cur = indices[pos]
             var run = 1
-            while (pos + run < totalPixels && indices[pos + run] == cur) {
-                run++
-            }
+            while (pos + run < totalPixels && indices[pos + run] == cur) run++
             if (run >= minRun) {
                 var rem = run
                 while (rem > 0) {
                     val chunk = minOf(128, rem)
-                    writeBits(chunk - 1, 8) // bit 7 = 0 -> repeat
+                    writeBits(chunk - 1, 8)
                     writeBits(cur, bitsPerIndex)
                     rem -= chunk
                 }
@@ -344,27 +316,21 @@ object CyProtocol {
                 while (litEnd < totalPixels) {
                     val v = indices[litEnd]
                     var r2 = 1
-                    while (litEnd + r2 < totalPixels && indices[litEnd + r2] == v && r2 < minRun) {
-                        r2++
-                    }
+                    while (litEnd + r2 < totalPixels && indices[litEnd + r2] == v && r2 < minRun) r2++
                     if (r2 >= minRun) break
                     litEnd++
                 }
                 var curLit = pos
                 while (curLit < litEnd) {
                     val chunk = minOf(128, litEnd - curLit)
-                    writeBits(0x80 or (chunk - 1), 8) // bit 7 = 1 -> literal
-                    for (k in 0 until chunk) {
-                        writeBits(indices[curLit + k], bitsPerIndex)
-                    }
+                    writeBits(0x80 or (chunk - 1), 8)
+                    for (k in 0 until chunk) writeBits(indices[curLit + k], bitsPerIndex)
                     curLit += chunk
                 }
                 pos = litEnd
             }
         }
-        if (bitPos > 0) {
-            writeU16(bitBuf and 0xFFFF)
-        }
+        if (bitPos > 0) writeU16(bitBuf and 0xFFFF)
 
         val ab2Bytes = ab2.toByteArray()
         val wrapper = ByteArray(8)
@@ -398,9 +364,7 @@ object CyProtocol {
     fun hexToBytes(hex: String): ByteArray {
         val clean = hex.replace(" ", "").trim()
         val out = ByteArray(clean.length / 2)
-        for (i in out.indices) {
-            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
+        for (i in out.indices) out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         return out
     }
 }
