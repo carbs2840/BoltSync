@@ -27,16 +27,25 @@ object CyProtocol {
     const val CMD_DATE_TIME = 1
     const val CMD_BATTERY = 3
     const val CMD_DEVICE_TYPE = 4
+    const val CMD_BRIGHT_SCREEN = 5
+    const val CMD_TOTAL_SPORT = 10
     const val CMD_AUTH_BIND = 16
     const val CMD_WEATHER_SWITCH = 25
     const val CMD_WEATHER_DATA = 26
+    const val CMD_CLOCK_SET = 35
+    const val CMD_CLOCK_GET = 36
     const val CMD_FIND_DEVICE = 80
+    const val CMD_TOTAL_SLEEP = 100
+    const val CMD_FIND_PHONE = 101
     const val CMD_CUSTOM_DIAL = 102
     const val CMD_GET_ALL_DIAL = 103
     const val CMD_SET_CURRENT_DIAL = 104
-    const val CMD_DELETE_PUSH_DIAL = 107
+    const val CMD_START_MEASURE = 105
+    const val CMD_STOP_MEASURE = 106
     const val CMD_DEVICE_FUNCTION = 108
+    const val CMD_NOTIFY_MSG = 114
 
+    const val OPS_READ = 1
     const val OPS_WRITE = 2
 
     data class WeatherDay(
@@ -47,6 +56,14 @@ object CyProtocol {
         val maxTempC: Int,
         val humidity: Int,
         val needUmbrella: Boolean
+    )
+
+    data class AlarmItem(
+        val slot: Int,
+        val enabled: Boolean,
+        val hour: Int,
+        val minute: Int,
+        val days: BooleanArray = BooleanArray(7) { true }
     )
 
     fun crc8Sum(data: ByteArray, length: Int = data.size - 1): Byte {
@@ -81,9 +98,14 @@ object CyProtocol {
         return out
     }
 
-    private fun toBcd(value: Int): Byte {
+    fun toBcd(value: Int): Byte {
         val v = value.coerceIn(0, 99)
         return (((v / 10) shl 4) or (v % 10)).toByte()
+    }
+
+    fun fromBcd(b: Byte): Int {
+        val v = b.toInt() and 0xFF
+        return ((v ushr 4) * 10) + (v and 0x0F)
     }
 
     fun packDateTimeNow(): ByteArray {
@@ -107,6 +129,44 @@ object CyProtocol {
     fun packGetFunction(): ByteArray = packCommand(CMD_DEVICE_FUNCTION)
     fun packGetAllDials(): ByteArray = packCommand(CMD_GET_ALL_DIAL)
     fun packFindDevice(): ByteArray = packCommand(CMD_FIND_DEVICE, null, byteArrayOf(85, -86))
+    fun packGetTotalSport(dayBefore: Int = 0): ByteArray = packCommand(CMD_TOTAL_SPORT, null, byteArrayOf(dayBefore.toByte()))
+    fun packGetTotalSleep(dayBefore: Int = 0): ByteArray = packCommand(CMD_TOTAL_SLEEP, null, byteArrayOf(dayBefore.toByte()))
+    fun packStartMeasure(type: Int): ByteArray = packCommand(CMD_START_MEASURE, null, byteArrayOf(type.toByte()))
+    fun packStopMeasure(type: Int): ByteArray = packCommand(CMD_STOP_MEASURE, null, byteArrayOf(type.toByte()))
+    fun packGetBrightScreen(): ByteArray = packCommand(CMD_BRIGHT_SCREEN, OPS_READ)
+    fun packSetBrightScreen(enable: Boolean): ByteArray =
+        packCommand(CMD_BRIGHT_SCREEN, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, 4))
+    fun packGetClock(slot: Int): ByteArray = packCommand(CMD_CLOCK_GET, null, byteArrayOf(slot.toByte()))
+
+    fun packSetClock(alarm: AlarmItem): ByteArray {
+        val payload = ByteArray(11)
+        payload[0] = alarm.slot.toByte()
+        payload[1] = if (alarm.enabled) 1 else 0
+        payload[2] = toBcd(alarm.hour)
+        payload[3] = toBcd(alarm.minute)
+        for (i in 0 until 7) payload[4 + i] = if (alarm.days.getOrElse(i) { true }) 1 else 0
+        return packCommand(CMD_CLOCK_SET, null, payload)
+    }
+
+    fun packNotificationPackets(msgType: Int, message: String): List<ByteArray> {
+        val raw = message.toByteArray(Charsets.UTF_8)
+        if (raw.isEmpty()) return emptyList()
+        val total = (raw.size + 10) / 11
+        val out = mutableListOf<ByteArray>()
+        for (i in 0 until total) {
+            val start = i * 11
+            val len = minOf(11, raw.size - start)
+            val pkt = ByteArray(16)
+            pkt[0] = CMD_NOTIFY_MSG.toByte()
+            pkt[1] = msgType.toByte()
+            pkt[2] = total.toByte()
+            pkt[3] = (i + 1).toByte()
+            System.arraycopy(raw, start, pkt, 4, len)
+            pkt[15] = crc8Sum(pkt)
+            out.add(pkt)
+        }
+        return out
+    }
 
     fun packWeatherSwitch(enable: Boolean = true, unitC: Boolean = true): ByteArray =
         packCommand(CMD_WEATHER_SWITCH, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, if (unitC) 1 else 0))
@@ -218,7 +278,7 @@ object CyProtocol {
 
     fun dialFinishPacket(): ByteArray = hexToBytes("BC330000FFFF")
 
-    private fun quantizeMedianCut2048(raw565: IntArray, counts: IntArray): Pair<IntArray, IntArray> {
+    private fun quantizeMedianCut2048(counts: IntArray): Pair<IntArray, IntArray> {
         val uniqueList = IntArray(counts.count { it > 0 })
         var uIdx = 0
         for (c in 0 until 65536) {
@@ -228,9 +288,7 @@ object CyProtocol {
             val remap = IntArray(65536) { it }
             return uniqueList to remap
         }
-
-        // Median-Cut split into up to 2048 buckets
-        var buckets = mutableListOf(uniqueList)
+        val buckets = mutableListOf(uniqueList)
         while (buckets.size < 2048) {
             var bestIdx = -1
             var bestRange = -1
@@ -238,29 +296,18 @@ object CyProtocol {
             for (i in buckets.indices) {
                 val b = buckets[i]
                 if (b.size < 2) continue
-                var rMin = 31; var rMax = 0
-                var gMin = 63; var gMax = 0
-                var bMin = 31; var bMax = 0
+                var rMin = 31; var rMax = 0; var gMin = 63; var gMax = 0; var bMin = 31; var bMax = 0
                 for (c in b) {
-                    val r = (c ushr 11) and 0x1F
-                    val g = (c ushr 5) and 0x3F
-                    val bl = c and 0x1F
+                    val r = (c ushr 11) and 0x1F; val g = (c ushr 5) and 0x3F; val bl = c and 0x1F
                     if (r < rMin) rMin = r; if (r > rMax) rMax = r
                     if (g < gMin) gMin = g; if (g > gMax) gMax = g
                     if (bl < bMin) bMin = bl; if (bl > bMax) bMax = bl
                 }
-                val rSpan = (rMax - rMin) * 8
-                val gSpan = (gMax - gMin) * 4
-                val bSpan = (bMax - bMin) * 8
+                val rSpan = (rMax - rMin) * 8; val gSpan = (gMax - gMin) * 4; val bSpan = (bMax - bMin) * 8
                 val span = maxOf(rSpan, gSpan, bSpan)
                 if (span > bestRange) {
-                    bestRange = span
-                    bestIdx = i
-                    bestChannel = when (span) {
-                        rSpan -> 0
-                        gSpan -> 1
-                        else -> 2
-                    }
+                    bestRange = span; bestIdx = i
+                    bestChannel = when (span) { rSpan -> 0; gSpan -> 1; else -> 2 }
                 }
             }
             if (bestIdx < 0 || bestRange <= 0) break
@@ -274,7 +321,6 @@ object CyProtocol {
             buckets.add(sorted.copyOfRange(0, mid))
             buckets.add(sorted.copyOfRange(mid, sorted.size))
         }
-
         val remap = IntArray(65536)
         val outPaletteSet = HashSet<Int>(buckets.size)
         for (bucket in buckets) {
@@ -286,10 +332,9 @@ object CyProtocol {
                 bSum += (c and 0x1F) * w
                 wSum += w
             }
-            val avgR = (rSum / wSum).toInt().coerceIn(0, 31)
-            val avgG = (gSum / wSum).toInt().coerceIn(0, 63)
-            val avgB = (bSum / wSum).toInt().coerceIn(0, 31)
-            val rep = (avgR shl 11) or (avgG shl 5) or avgB
+            val rep = (((rSum / wSum).toInt().coerceIn(0, 31)) shl 11) or
+                (((gSum / wSum).toInt().coerceIn(0, 63)) shl 5) or
+                ((bSum / wSum).toInt().coerceIn(0, 31))
             outPaletteSet.add(rep)
             for (c in bucket) remap[c] = rep
         }
@@ -318,15 +363,12 @@ object CyProtocol {
         val raw565 = IntArray(totalPixels)
         for (i in 0 until totalPixels) {
             val px = argb[i]
-            val r = (px ushr 16) and 0xFF
-            val g = (px ushr 8) and 0xFF
-            val b = px and 0xFF
-            val c16 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+            val c16 = ((px ushr 8) and 0xF800) or ((px ushr 5) and 0x07E0) or ((px ushr 3) and 0x001F)
             raw565[i] = c16
             counts[c16]++
         }
 
-        val (palette, remap) = quantizeMedianCut2048(raw565, counts)
+        val (palette, remap) = quantizeMedianCut2048(counts)
         val colorCount = palette.size
         val colorToIdx = HashMap<Int, Int>(colorCount * 2)
         for (i in palette.indices) colorToIdx[palette[i]] = i + 1
@@ -338,10 +380,7 @@ object CyProtocol {
         val minRun = ((bitsPerIndex + 7) / bitsPerIndex) + 1
 
         val ab2 = ByteArrayOutputStream(totalPixels / 2 + 8192)
-        fun writeU16(v: Int) {
-            ab2.write(v and 0xFF)
-            ab2.write((v ushr 8) and 0xFF)
-        }
+        fun writeU16(v: Int) { ab2.write(v and 0xFF); ab2.write((v ushr 8) and 0xFF) }
 
         writeU16((width and 0xFFF) or ((height and 0xF) shl 12))
         writeU16((height ushr 4) and 0xFF)
@@ -350,33 +389,20 @@ object CyProtocol {
         writeU16(0)
         writeU16(colorCount)
 
-        var palBuf = 0
-        var palPos = 0
+        var palBuf = 0; var palPos = 0
         fun writePalBits(value: Int, count: Int) {
             palBuf = palBuf or ((value and ((1 shl count) - 1)) shl palPos)
             palPos += count
-            while (palPos >= 16) {
-                writeU16(palBuf and 0xFFFF)
-                palBuf = palBuf ushr 16
-                palPos -= 16
-            }
+            while (palPos >= 16) { writeU16(palBuf and 0xFFFF); palBuf = palBuf ushr 16; palPos -= 16 }
         }
-        for (c in palette) {
-            writePalBits(c, 16)
-            writePalBits(0, 8)
-        }
+        for (c in palette) { writePalBits(c, 16); writePalBits(0, 8) }
         if (palPos > 0) writeU16(palBuf and 0xFFFF)
 
-        var bitBuf = 0
-        var bitPos = 0
+        var bitBuf = 0; var bitPos = 0
         fun writeBits(value: Int, count: Int) {
             bitBuf = bitBuf or ((value and ((1 shl count) - 1)) shl bitPos)
             bitPos += count
-            while (bitPos >= 16) {
-                writeU16(bitBuf and 0xFFFF)
-                bitBuf = bitBuf ushr 16
-                bitPos -= 16
-            }
+            while (bitPos >= 16) { writeU16(bitBuf and 0xFFFF); bitBuf = bitBuf ushr 16; bitPos -= 16 }
         }
 
         var pos = 0
@@ -416,8 +442,7 @@ object CyProtocol {
 
         val ab2Bytes = ab2.toByteArray()
         val wrapper = ByteArray(8)
-        wrapper[0] = 0x34
-        wrapper[1] = 0x01
+        wrapper[0] = 0x34; wrapper[1] = 0x01
         val ab2Len = ab2Bytes.size
         wrapper[2] = (ab2Len and 0xFF).toByte()
         wrapper[3] = ((ab2Len ushr 8) and 0xFF).toByte()

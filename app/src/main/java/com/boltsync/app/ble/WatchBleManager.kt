@@ -6,6 +6,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +37,8 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     data class ScannedDevice(val name: String, val address: String, val rssi: Int)
+    data class HealthStats(val steps: Int = 0, val distanceMeters: Int = 0, val calories: Int = 0)
+    data class SleepStats(val deepMin: Int = 0, val lightMin: Int = 0, val awakeMin: Int = 0, val start: String = "", val end: String = "")
 
     private data class WriteOp(val service: UUID, val charUuid: UUID, val data: ByteArray, var retries: Int = 0)
 
@@ -91,6 +94,23 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _dialList = MutableStateFlow<List<String>>(emptyList())
     val dialList: StateFlow<List<String>> = _dialList
 
+    private val _healthStats = MutableStateFlow(HealthStats())
+    val healthStats: StateFlow<HealthStats> = _healthStats
+
+    private val _sleepStats = MutableStateFlow(SleepStats())
+    val sleepStats: StateFlow<SleepStats> = _sleepStats
+
+    private val _measureResult = MutableStateFlow("Idle")
+    val measureResult: StateFlow<String> = _measureResult
+
+    private val _raiseToWake = MutableStateFlow<Boolean?>(null)
+    val raiseToWake: StateFlow<Boolean?> = _raiseToWake
+
+    private val _alarms = MutableStateFlow<List<CyProtocol.AlarmItem>>(
+        (0..4).map { CyProtocol.AlarmItem(it, false, 7, 0) }
+    )
+    val alarms: StateFlow<List<CyProtocol.AlarmItem>> = _alarms
+
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
 
@@ -108,6 +128,7 @@ class WatchBleManager private constructor(private val context: Context) {
     private var waitingForInitAck = false
     private var waitingForVerify = false
     private var postCustomDialPacket: ByteArray? = null
+    private var refreshDialsAfterPush = false
 
     private val dialHexBuffer = StringBuilder()
     private val infoChars = listOf(
@@ -220,6 +241,7 @@ class WatchBleManager private constructor(private val context: Context) {
         waitingForInitAck = false
         waitingForVerify = false
         postCustomDialPacket = null
+        refreshDialsAfterPush = false
         gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
     }
 
@@ -304,12 +326,7 @@ class WatchBleManager private constructor(private val context: Context) {
             }
         }
 
-        override fun onCharacteristicRead(
-            g: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray,
-            status: Int
-        ) {
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
             mainHandler.post { handleCharRead(g, characteristic.uuid, value) }
         }
 
@@ -332,11 +349,7 @@ class WatchBleManager private constructor(private val context: Context) {
             }
         }
 
-        override fun onCharacteristicChanged(
-            g: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray
-        ) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             mainHandler.post { handleNotify(characteristic.uuid, value) }
         }
 
@@ -392,10 +405,7 @@ class WatchBleManager private constructor(private val context: Context) {
         if (isWriting || writeQueue.isEmpty()) return
         val op = writeQueue.peek() ?: return
         val ch = g.getService(op.service)?.getCharacteristic(op.charUuid) ?: run {
-            writeQueue.poll()
-            log("Missing char ${op.charUuid}")
-            drainWriteQueue()
-            return
+            writeQueue.poll(); log("Missing char ${op.charUuid}"); drainWriteQueue(); return
         }
         isWriting = true
         if (op.retries == 0 && (!isPushingDial || op.data.size <= 32)) {
@@ -419,9 +429,7 @@ class WatchBleManager private constructor(private val context: Context) {
                 op.retries++
                 mainHandler.postDelayed({ drainWriteQueue() }, 35L)
             } else {
-                writeQueue.poll()
-                log("Write failed after retries for ${op.charUuid}")
-                drainWriteQueue()
+                writeQueue.poll(); log("Write failed after retries"); drainWriteQueue()
             }
         }
     }
@@ -432,8 +440,52 @@ class WatchBleManager private constructor(private val context: Context) {
         sendNormal(CyProtocol.packDateTimeNow())
         sendNormal(CyProtocol.packGetBattery())
         sendNormal(CyProtocol.packGetFunction())
+        sendNormal(CyProtocol.packGetBrightScreen())
+        sendNormal(CyProtocol.packGetTotalSport(0))
+        sendNormal(CyProtocol.packGetTotalSleep(0))
+        (0..4).forEach { sendNormal(CyProtocol.packGetClock(it)) }
         sendNormal(CyProtocol.packGetAllDials())
         autoSyncSavedWeatherIfAny()
+    }
+
+    fun refreshHealth() {
+        sendNormal(CyProtocol.packGetTotalSport(0))
+        sendNormal(CyProtocol.packGetTotalSleep(0))
+    }
+
+    fun startHealthMeasure(type: Int) {
+        _measureResult.value = when (type) {
+            1 -> "Measuring Heart Rate..."
+            2 -> "Measuring Blood Pressure..."
+            3 -> "Measuring SpO2..."
+            else -> "Measuring..."
+        }
+        sendNormal(CyProtocol.packStartMeasure(type))
+    }
+
+    fun stopHealthMeasure(type: Int) {
+        sendNormal(CyProtocol.packStopMeasure(type))
+        _measureResult.value = "Stopped"
+    }
+
+    fun setRaiseToWake(enable: Boolean) {
+        _raiseToWake.value = enable
+        sendNormal(CyProtocol.packSetBrightScreen(enable))
+    }
+
+    fun saveAlarm(alarm: CyProtocol.AlarmItem) {
+        val updated = _alarms.value.toMutableList()
+        if (alarm.slot in updated.indices) updated[alarm.slot] = alarm
+        _alarms.value = updated
+        sendNormal(CyProtocol.packSetClock(alarm))
+    }
+
+    fun pushNotification(msgType: Int, message: String) {
+        if (!_isConnected.value || isPushingDial) return
+        val pkts = CyProtocol.packNotificationPackets(msgType, message)
+        pkts.forEachIndexed { idx, pkt ->
+            mainHandler.postDelayed({ sendNormal(pkt) }, idx * 15L)
+        }
     }
 
     private fun autoSyncSavedWeatherIfAny() {
@@ -452,34 +504,27 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     fun syncWeatherDays(days: List<CyProtocol.WeatherDay>) {
-        if (!_isConnected.value) {
-            log("Not connected; cannot sync weather")
-            return
-        }
+        if (!_isConnected.value) return
         sendNormal(CyProtocol.packDateTimeNow())
         sendNormal(CyProtocol.packWeatherSwitch(enable = true, unitC = true))
         days.take(5).forEachIndexed { idx, day ->
-            mainHandler.postDelayed({
-                sendNormal(CyProtocol.packWeatherData(day))
-            }, (idx + 1) * 40L)
+            mainHandler.postDelayed({ sendNormal(CyProtocol.packWeatherData(day)) }, (idx + 1) * 40L)
         }
         log("Queued Weather Switch + ${minOf(days.size, 5)} weather days")
     }
 
     fun pushWatchFaceFiles(
         files: List<Pair<String, ByteArray>>,
-        customDialPacket: ByteArray? = null
+        customDialPacket: ByteArray? = null,
+        refreshDials: Boolean = false
     ) {
-        if (!_isConnected.value) {
-            log("Not connected; cannot push watch face")
-            return
-        }
-        if (isPushingDial) return
+        if (!_isConnected.value || isPushingDial) return
         gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
         pendingPushFiles.clear()
         pendingPushFiles.addAll(files)
         pushFileIndex = 0
         postCustomDialPacket = customDialPacket
+        refreshDialsAfterPush = refreshDials
         isPushingDial = true
         _pushProgress.value = 0f
         mainHandler.postDelayed({ startCurrentFilePush() }, 120L)
@@ -488,13 +533,13 @@ class WatchBleManager private constructor(private val context: Context) {
     private fun startCurrentFilePush() {
         if (pushFileIndex >= pendingPushFiles.size) {
             val applyPkt = postCustomDialPacket
+            val shouldRefresh = refreshDialsAfterPush
             resetDialPushState()
             _pushProgress.value = 1f
             _pushStatus.value = "Watch face upload complete!"
             log("All watch face files uploaded!")
-            if (applyPkt != null) {
-                mainHandler.postDelayed({ sendNormal(applyPkt) }, 250L)
-            }
+            if (applyPkt != null) mainHandler.postDelayed({ sendNormal(applyPkt) }, 250L)
+            if (shouldRefresh) mainHandler.postDelayed({ sendNormal(CyProtocol.packGetAllDials()) }, 450L)
             return
         }
         val (name, bytes) = pendingPushFiles[pushFileIndex]
@@ -524,6 +569,15 @@ class WatchBleManager private constructor(private val context: Context) {
         sendFileWrite(slice)
     }
 
+    private fun u32BE(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or
+            ((b[off + 1].toInt() and 0xFF) shl 16) or
+            ((b[off + 2].toInt() and 0xFF) shl 8) or
+            (b[off + 3].toInt() and 0xFF)
+
+    private fun u16BE(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+
     private fun handleNotify(uuid: UUID, value: ByteArray) {
         val hex = CyProtocol.bytesToHex(value)
         if (uuid == CyProtocol.CHAR_NORMAL_NOTIFY && value.isNotEmpty()) {
@@ -533,15 +587,66 @@ class WatchBleManager private constructor(private val context: Context) {
                 CyProtocol.CMD_BATTERY -> if (value.size >= 2) {
                     _battery.value = value[1].toInt() and 0xFF
                 }
+                CyProtocol.CMD_BRIGHT_SCREEN -> if (value.size >= 3 && (value[1].toInt() and 0xFF) == 1) {
+                    _raiseToWake.value = (value[2].toInt() and 0xFF) == 1
+                }
+                CyProtocol.CMD_TOTAL_SPORT -> if (value.size >= 19) {
+                    _healthStats.value = HealthStats(
+                        steps = u32BE(value, 7),
+                        distanceMeters = u32BE(value, 11),
+                        calories = u32BE(value, 15)
+                    )
+                }
+                CyProtocol.CMD_TOTAL_SLEEP -> if (value.size >= 14) {
+                    val sH = CyProtocol.fromBcd(value[4]); val sM = CyProtocol.fromBcd(value[5])
+                    val eH = CyProtocol.fromBcd(value[6]); val eM = CyProtocol.fromBcd(value[7])
+                    _sleepStats.value = SleepStats(
+                        deepMin = u16BE(value, 8),
+                        lightMin = u16BE(value, 10),
+                        awakeMin = u16BE(value, 12),
+                        start = "%02d:%02d".format(sH, sM),
+                        end = "%02d:%02d".format(eH, eM)
+                    )
+                }
+                CyProtocol.CMD_START_MEASURE -> if (value.size >= 6) {
+                    val type = value[1].toInt() and 0xFF
+                    val ok = (value[2].toInt() and 0xFF) == 0
+                    if (ok) {
+                        _measureResult.value = when (type) {
+                            1 -> "Heart Rate: ${value[3].toInt() and 0xFF} bpm"
+                            2 -> "Blood Pressure: ${value[4].toInt() and 0xFF}/${value[5].toInt() and 0xFF} mmHg"
+                            3 -> "SpO2: ${value[3].toInt() and 0xFF}%"
+                            else -> _measureResult.value
+                        }
+                    }
+                }
+                CyProtocol.CMD_CLOCK_GET -> if (value.size >= 12) {
+                    val slot = value[1].toInt() and 0xFF
+                    if (slot in 0..4) {
+                        val item = CyProtocol.AlarmItem(
+                            slot = slot,
+                            enabled = (value[2].toInt() and 0xFF) >= 1,
+                            hour = CyProtocol.fromBcd(value[3]),
+                            minute = CyProtocol.fromBcd(value[4]),
+                            days = BooleanArray(7) { i -> (value[5 + i].toInt() and 0xFF) == 1 }
+                        )
+                        val list = _alarms.value.toMutableList()
+                        list[slot] = item
+                        _alarms.value = list
+                    }
+                }
+                CyProtocol.CMD_FIND_PHONE -> {
+                    log("Watch triggered Find Phone!")
+                    try {
+                        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                        RingtoneManager.getRingtone(context, uri)?.play()
+                    } catch (_: Exception) {}
+                }
                 CyProtocol.CMD_DEVICE_FUNCTION -> if (value.size >= 5) {
                     val resCode = value[4].toInt() and 0xFF
                     val resPx = when (resCode) {
-                        10 -> "320×385"
-                        11 -> "410×502"
-                        12 -> "390×390"
-                        13 -> "466×466"
-                        14 -> "400×400"
-                        else -> "454×454"
+                        10 -> "320×385"; 11 -> "410×502"; 12 -> "390×390"
+                        13 -> "466×466"; 14 -> "400×400"; else -> "454×454"
                     }
                     _detectedResolution.value = if (resCode == 13) 466 else 454
                     val customSupported = ((value[3].toInt() and 0xFF) and 1) == 1
