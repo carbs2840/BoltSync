@@ -218,43 +218,126 @@ object CyProtocol {
 
     fun dialFinishPacket(): ByteArray = hexToBytes("BC330000FFFF")
 
+    private fun quantizeMedianCut2048(raw565: IntArray, counts: IntArray): Pair<IntArray, IntArray> {
+        val uniqueList = IntArray(counts.count { it > 0 })
+        var uIdx = 0
+        for (c in 0 until 65536) {
+            if (counts[c] > 0) uniqueList[uIdx++] = c
+        }
+        if (uniqueList.size <= 3950) {
+            val remap = IntArray(65536) { it }
+            return uniqueList to remap
+        }
+
+        // Median-Cut split into up to 2048 buckets
+        var buckets = mutableListOf(uniqueList)
+        while (buckets.size < 2048) {
+            var bestIdx = -1
+            var bestRange = -1
+            var bestChannel = 0
+            for (i in buckets.indices) {
+                val b = buckets[i]
+                if (b.size < 2) continue
+                var rMin = 31; var rMax = 0
+                var gMin = 63; var gMax = 0
+                var bMin = 31; var bMax = 0
+                for (c in b) {
+                    val r = (c ushr 11) and 0x1F
+                    val g = (c ushr 5) and 0x3F
+                    val bl = c and 0x1F
+                    if (r < rMin) rMin = r; if (r > rMax) rMax = r
+                    if (g < gMin) gMin = g; if (g > gMax) gMax = g
+                    if (bl < bMin) bMin = bl; if (bl > bMax) bMax = bl
+                }
+                val rSpan = (rMax - rMin) * 8
+                val gSpan = (gMax - gMin) * 4
+                val bSpan = (bMax - bMin) * 8
+                val span = maxOf(rSpan, gSpan, bSpan)
+                if (span > bestRange) {
+                    bestRange = span
+                    bestIdx = i
+                    bestChannel = when (span) {
+                        rSpan -> 0
+                        gSpan -> 1
+                        else -> 2
+                    }
+                }
+            }
+            if (bestIdx < 0 || bestRange <= 0) break
+            val target = buckets.removeAt(bestIdx)
+            val sorted = when (bestChannel) {
+                0 -> target.sortedBy { (it ushr 11) and 0x1F }
+                1 -> target.sortedBy { (it ushr 5) and 0x3F }
+                else -> target.sortedBy { it and 0x1F }
+            }.toIntArray()
+            val mid = sorted.size / 2
+            buckets.add(sorted.copyOfRange(0, mid))
+            buckets.add(sorted.copyOfRange(mid, sorted.size))
+        }
+
+        val remap = IntArray(65536)
+        val outPaletteSet = HashSet<Int>(buckets.size)
+        for (bucket in buckets) {
+            var rSum = 0L; var gSum = 0L; var bSum = 0L; var wSum = 0L
+            for (c in bucket) {
+                val w = counts[c].toLong()
+                rSum += ((c ushr 11) and 0x1F) * w
+                gSum += ((c ushr 5) and 0x3F) * w
+                bSum += (c and 0x1F) * w
+                wSum += w
+            }
+            val avgR = (rSum / wSum).toInt().coerceIn(0, 31)
+            val avgG = (gSum / wSum).toInt().coerceIn(0, 63)
+            val avgB = (bSum / wSum).toInt().coerceIn(0, 31)
+            val rep = (avgR shl 11) or (avgG shl 5) or avgB
+            outPaletteSet.add(rep)
+            for (c in bucket) remap[c] = rep
+        }
+        return outPaletteSet.toIntArray().sortedArray() to remap
+    }
+
+    fun centerCropBitmap(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
+        val scale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height)
+        val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val m = Matrix().apply {
+            postScale(scale, scale)
+            postTranslate((dstW - src.width * scale) / 2f, (dstH - src.height * scale) / 2f)
+        }
+        canvas.drawBitmap(src, m, null)
+        return out
+    }
+
     fun buildAbmBin(bitmap: Bitmap, width: Int, height: Int): ByteArray {
-        val scaled = centerCropAndScale(bitmap, width, height)
+        val scaled = centerCropBitmap(bitmap, width, height)
         val totalPixels = width * height
         val argb = IntArray(totalPixels)
         scaled.getPixels(argb, 0, width, 0, 0, width, height)
 
-        val masks = intArrayOf(0xFFFF, 0xF7DE, 0xE71C, 0xC618, 0x8410)
-        var rgb565 = IntArray(totalPixels)
-        var palette = IntArray(0)
-        for (mask in masks) {
-            val set = HashSet<Int>(4096)
-            val candidate = IntArray(totalPixels)
-            for (i in 0 until totalPixels) {
-                val px = argb[i]
-                val r = (px ushr 16) and 0xFF
-                val g = (px ushr 8) and 0xFF
-                val b = px and 0xFF
-                val c16 = (((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)) and mask
-                candidate[i] = c16
-                set.add(c16)
-            }
-            rgb565 = candidate
-            palette = set.toIntArray().sortedArray()
-            if (palette.size <= 3950) break
+        val counts = IntArray(65536)
+        val raw565 = IntArray(totalPixels)
+        for (i in 0 until totalPixels) {
+            val px = argb[i]
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            val c16 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+            raw565[i] = c16
+            counts[c16]++
         }
 
+        val (palette, remap) = quantizeMedianCut2048(raw565, counts)
         val colorCount = palette.size
         val colorToIdx = HashMap<Int, Int>(colorCount * 2)
         for (i in palette.indices) colorToIdx[palette[i]] = i + 1
-        val indices = IntArray(totalPixels) { colorToIdx[rgb565[it]] ?: 1 }
+        val indices = IntArray(totalPixels) { colorToIdx[remap[raw565[it]]] ?: 1 }
 
         val totalSyms = colorCount + 1
         var bitsPerIndex = 1
         while ((1 shl bitsPerIndex) < totalSyms && bitsPerIndex < 15) bitsPerIndex++
         val minRun = ((bitsPerIndex + 7) / bitsPerIndex) + 1
 
-        val ab2 = ByteArrayOutputStream(totalPixels / 2 + 4096)
+        val ab2 = ByteArrayOutputStream(totalPixels / 2 + 8192)
         fun writeU16(v: Int) {
             ab2.write(v and 0xFF)
             ab2.write((v ushr 8) and 0xFF)
@@ -267,7 +350,6 @@ object CyProtocol {
         writeU16(0)
         writeU16(colorCount)
 
-        // 24-bit per normal color (16-bit RGB565 + 8-bit 0x00), flushed to 16-bit word
         var palBuf = 0
         var palPos = 0
         fun writePalBits(value: Int, count: Int) {
@@ -344,18 +426,6 @@ object CyProtocol {
         wrapper[6] = (((height ushr 8) and 0x0F) or ((width and 0x0F) shl 4)).toByte()
         wrapper[7] = ((width ushr 4) and 0xFF).toByte()
         return wrapper + ab2Bytes
-    }
-
-    private fun centerCropAndScale(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
-        val scale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height)
-        val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val m = Matrix().apply {
-            postScale(scale, scale)
-            postTranslate((dstW - src.width * scale) / 2f, (dstH - src.height * scale) / 2f)
-        }
-        canvas.drawBitmap(src, m, null)
-        return out
     }
 
     fun bytesToHex(bytes: ByteArray): String =

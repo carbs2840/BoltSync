@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+
 android {
     namespace = "com.boltsync.app"
     compileSdk = 35
@@ -12,8 +14,9 @@ android {
         applicationId = "com.boltsync.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.4"
+        versionCode = 6 + buildRun
+        versionName = "2.5"
+        buildConfigField("int", "BUILD_RUN", buildRun.toString())
     }
 
     buildTypes {

@@ -21,6 +21,16 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Restore Consistent Debug Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Using persistent DEBUG_KEYSTORE_B64"
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -34,17 +44,17 @@ jobs:
             grep -E "e: |ERROR:|FAILURE:|What went wrong|Exception" -A 5 build.log | tail -n 35
             exit 1
           }
-          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v2.4-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v2.5-debug.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: BoltSync-debug-apk
-          path: BoltSync-v2.4-debug.apk
+          path: BoltSync-v2.5-debug.apk
 
       - name: Publish Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.4-${{ github.run_number }}
-          name: BoltSync v2.4 (Build ${{ github.run_number }})
-          files: BoltSync-v2.4-debug.apk
+          tag_name: v2.5-${{ github.run_number }}
+          name: BoltSync v2.5 (Build ${{ github.run_number }})
+          files: BoltSync-v2.5-debug.apk

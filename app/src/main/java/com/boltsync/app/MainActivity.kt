@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.location.LocationManager
 import android.net.Uri
@@ -15,12 +16,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Settings
@@ -31,7 +35,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -382,6 +389,7 @@ fun DialsTab(ble: WatchBleManager) {
     var topMod by remember { mutableIntStateOf(1) }
     var bottomMod by remember { mutableIntStateOf(2) }
     var localMsg by remember { mutableStateOf("") }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
     val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
@@ -408,22 +416,24 @@ fun DialsTab(ble: WatchBleManager) {
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            localMsg = "Packing ${resolution}x$resolution ABM image..."
-            val pair = withContext(Dispatchers.IO) {
+            localMsg = "Packing ${resolution}x$resolution (2048-color Median-Cut ABM)..."
+            val res = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
+                    val cropped = CyProtocol.centerCropBitmap(bmp, resolution, resolution)
                     val bg = CyProtocol.buildAbmBin(bmp, resolution, resolution)
                     val thumb = CyProtocol.buildAbmBin(bmp, 300, 300)
-                    thumb to bg
+                    Triple(cropped, thumb, bg)
                 }
             }
-            if (pair == null) {
+            if (res == null) {
                 localMsg = "Failed to decode image"
                 return@launch
             }
-            localMsg = "Uploading thumb (${pair.first.size / 1024} KB) + bg (${pair.second.size / 1024} KB)..."
+            previewBitmap = res.first
+            localMsg = "Uploading thumb (${res.second.size / 1024} KB) + bg (${res.third.size / 1024} KB)..."
             ble.pushWatchFaceFiles(
-                listOf("user_clock_thumb.bin" to pair.first, "user_clock_bg.bin" to pair.second),
+                listOf("user_clock_thumb.bin" to res.second, "user_clock_bg.bin" to res.third),
                 customDialPacket = buildCustomPacket(changeBg = true)
             )
         }
@@ -450,6 +460,20 @@ fun DialsTab(ble: WatchBleManager) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Custom Dial Modules & Wallpaper", style = MaterialTheme.typography.titleMedium)
+
+                    previewBitmap?.let { bmp ->
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Watch preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(160.dp)
+                                    .clip(CircleShape)
+                                    .border(2.dp, Color(0xFF4FC3F7), CircleShape)
+                            )
+                        }
+                    }
 
                     Text("Resolution", fontSize = 12.sp, color = Color.Gray)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -539,6 +563,17 @@ fun DialsTab(ble: WatchBleManager) {
     }
 }
 
+private fun isRemoteNewer(tag: String): Boolean {
+    val clean = tag.removePrefix("v").trim()
+    val parts = clean.split("-")
+    val verStr = parts.getOrNull(0) ?: return false
+    val remoteRun = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    if (BuildConfig.BUILD_RUN > 0 && remoteRun > 0) {
+        return remoteRun > BuildConfig.BUILD_RUN
+    }
+    return verStr != BuildConfig.VERSION_NAME
+}
+
 @Composable
 fun SettingsTab(ble: WatchBleManager) {
     val context = LocalContext.current
@@ -554,8 +589,11 @@ fun SettingsTab(ble: WatchBleManager) {
 
     var repoInput by remember { mutableStateOf(prefs.getString("gh_repo", "") ?: "") }
     var tokenInput by remember { mutableStateOf(prefs.getString("gh_token", "") ?: "") }
-    var updateStatus by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})") }
+    var updateStatus by remember {
+        mutableStateOf("Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_RUN})")
+    }
     var latestRelease by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    var updateAvailable by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var isBusy by remember { mutableStateOf(false) }
 
@@ -581,7 +619,11 @@ fun SettingsTab(ble: WatchBleManager) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("BoltSync App Update", style = MaterialTheme.typography.titleMedium)
-                    Text(updateStatus, fontSize = 13.sp, color = Color(0xFF4FC3F7))
+                    Text(
+                        updateStatus,
+                        fontSize = 13.sp,
+                        color = if (updateAvailable) Color(0xFF81C784) else Color(0xFF4FC3F7)
+                    )
 
                     OutlinedTextField(
                         value = repoInput,
@@ -593,7 +635,7 @@ fun SettingsTab(ble: WatchBleManager) {
                     OutlinedTextField(
                         value = tokenInput,
                         onValueChange = { tokenInput = it },
-                        label = { Text("GitHub Token (leave blank if repo is Public)") },
+                        label = { Text("GitHub Token (blank if Public)") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -608,11 +650,18 @@ fun SettingsTab(ble: WatchBleManager) {
                                     .apply()
                                 scope.launch {
                                     isBusy = true
+                                    updateAvailable = false
                                     updateStatus = "Checking GitHub Releases..."
                                     try {
                                         val rel = UpdateChecker.fetchLatestRelease(repoInput, tokenInput.ifBlank { null })
                                         latestRelease = rel
-                                        updateStatus = "Latest: ${rel.releaseName} (${rel.tagName})"
+                                        val newer = isRemoteNewer(rel.tagName)
+                                        updateAvailable = newer
+                                        updateStatus = if (newer) {
+                                            "Update available: ${rel.releaseName} (${rel.tagName})"
+                                        } else {
+                                            "You are on the latest version (${rel.tagName})"
+                                        }
                                     } catch (e: Exception) {
                                         updateStatus = "Check failed: ${e.message}"
                                     } finally {
@@ -622,10 +671,11 @@ fun SettingsTab(ble: WatchBleManager) {
                             }
                         ) { Text("Check Update") }
 
-                        latestRelease?.let { rel ->
+                        if (updateAvailable && latestRelease != null) {
                             OutlinedButton(
                                 enabled = !isBusy,
                                 onClick = {
+                                    val rel = latestRelease ?: return@OutlinedButton
                                     scope.launch {
                                         isBusy = true
                                         downloadProgress = 0f
