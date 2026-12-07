@@ -101,7 +101,7 @@ fun BoltSyncApp(ble: WatchBleManager) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("BoltSync v2.1 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
+                title = { Text("BoltSync v2.2 — Invincible Plus", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },

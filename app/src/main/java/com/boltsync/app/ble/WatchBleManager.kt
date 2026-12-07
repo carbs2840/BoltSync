@@ -9,8 +9,12 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.boltsync.app.weather.WeatherService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.util.LinkedList
 import java.util.UUID
 
@@ -38,6 +42,7 @@ class WatchBleManager private constructor(private val context: Context) {
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(Dispatchers.IO)
 
     private var gatt: BluetoothGatt? = null
     private var negotiatedMtu = 247
@@ -108,8 +113,10 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     fun log(msg: String) {
-        mainHandler.post {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             _logs.value = (_logs.value + msg).takeLast(150)
+        } else {
+            mainHandler.post { _logs.value = (_logs.value + msg).takeLast(150) }
         }
     }
 
@@ -176,52 +183,61 @@ class WatchBleManager private constructor(private val context: Context) {
         waitingForInitAck = false
         waitingForVerify = false
         postCustomDialPacket = null
+        gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                _connState.value = "Discovering services..."
-                log("Connected (status=$status), discovering services...")
-                g.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                _isConnected.value = false
-                _connState.value = "Disconnected ($status)"
-                resetDialPushState()
-                writeQueue.clear()
-                isWriting = false
-                log("Disconnected (status=$status)")
-                g.close()
-                if (gatt == g) gatt = null
+            mainHandler.post {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    _connState.value = "Discovering services..."
+                    log("Connected (status=$status), discovering services...")
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    _isConnected.value = false
+                    _connState.value = "Disconnected ($status)"
+                    resetDialPushState()
+                    writeQueue.clear()
+                    isWriting = false
+                    log("Disconnected (status=$status)")
+                    g.close()
+                    if (gatt == g) gatt = null
+                }
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("Service discovery failed: $status")
-                return
+            mainHandler.post {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    log("Service discovery failed: $status")
+                    return@post
+                }
+                log("Services discovered! Requesting MTU 512...")
+                g.requestMtu(512)
             }
-            log("Services discovered! Requesting MTU 512...")
-            g.requestMtu(512)
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            negotiatedMtu = mtu
-            log("MTU = $mtu (status=$status)")
-            enableNotify(g, CyProtocol.SERVICE_NORMAL, CyProtocol.CHAR_NORMAL_NOTIFY)
+            mainHandler.post {
+                negotiatedMtu = mtu
+                log("MTU = $mtu (status=$status)")
+                enableNotify(g, CyProtocol.SERVICE_NORMAL, CyProtocol.CHAR_NORMAL_NOTIFY)
+            }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            val charUuid = descriptor.characteristic.uuid
-            if (charUuid == CyProtocol.CHAR_NORMAL_NOTIFY) {
-                log("Normal notify enabled")
-                enableNotify(g, CyProtocol.SERVICE_FILE, CyProtocol.CHAR_FILE_NOTIFY)
-            } else if (charUuid == CyProtocol.CHAR_FILE_NOTIFY) {
-                log("File notify enabled -> Reading firmware...")
-                _isConnected.value = true
-                _connState.value = "Connected (${savedName()})"
-                if (!readFirmware(g)) {
-                    sendHandshakeAndSync()
+            mainHandler.post {
+                val charUuid = descriptor.characteristic.uuid
+                if (charUuid == CyProtocol.CHAR_NORMAL_NOTIFY) {
+                    log("Normal notify enabled")
+                    enableNotify(g, CyProtocol.SERVICE_FILE, CyProtocol.CHAR_FILE_NOTIFY)
+                } else if (charUuid == CyProtocol.CHAR_FILE_NOTIFY) {
+                    log("File notify enabled -> Reading firmware...")
+                    _isConnected.value = true
+                    _connState.value = "Connected (${savedName()})"
+                    if (!readFirmware(g)) {
+                        sendHandshakeAndSync()
+                    }
                 }
             }
         }
@@ -232,22 +248,25 @@ class WatchBleManager private constructor(private val context: Context) {
             value: ByteArray,
             status: Int
         ) {
-            handleCharRead(characteristic.uuid, value)
+            mainHandler.post { handleCharRead(characteristic.uuid, value) }
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            handleCharRead(characteristic.uuid, characteristic.value ?: byteArrayOf())
+            val v = characteristic.value ?: byteArrayOf()
+            mainHandler.post { handleCharRead(characteristic.uuid, v) }
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            isWriting = false
-            if (isPushingDial && !waitingForInitAck && !waitingForVerify &&
-                characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()
-            ) {
-                sendNextDialChunk()
-            } else {
-                drainWriteQueue()
+            mainHandler.post {
+                isWriting = false
+                if (isPushingDial && !waitingForInitAck && !waitingForVerify &&
+                    characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()
+                ) {
+                    mainHandler.postDelayed({ sendNextDialChunk() }, 15L)
+                } else {
+                    drainWriteQueue()
+                }
             }
         }
 
@@ -256,12 +275,13 @@ class WatchBleManager private constructor(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            handleNotify(characteristic.uuid, value)
+            mainHandler.post { handleNotify(characteristic.uuid, value) }
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            handleNotify(characteristic.uuid, characteristic.value ?: byteArrayOf())
+            val v = characteristic.value ?: byteArrayOf()
+            mainHandler.post { handleNotify(characteristic.uuid, v) }
         }
     }
 
@@ -336,9 +356,9 @@ class WatchBleManager private constructor(private val context: Context) {
             writeQueue.poll()
         } else {
             isWriting = false
-            if (op.retries < 4) {
+            if (op.retries < 5) {
                 op.retries++
-                mainHandler.postDelayed({ drainWriteQueue() }, 45L)
+                mainHandler.postDelayed({ drainWriteQueue() }, 35L)
             } else {
                 writeQueue.poll()
                 log("Write failed after retries for ${op.charUuid}")
@@ -354,6 +374,22 @@ class WatchBleManager private constructor(private val context: Context) {
         sendNormal(CyProtocol.packGetBattery())
         sendNormal(CyProtocol.packGetFunction())
         sendNormal(CyProtocol.packGetAllDials())
+        autoSyncSavedWeatherIfAny()
+    }
+
+    private fun autoSyncSavedWeatherIfAny() {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val lat = prefs.getFloat("lat", Float.NaN)
+        val lon = prefs.getFloat("lon", Float.NaN)
+        if (lat.isNaN() || lon.isNaN()) return
+        ioScope.launch {
+            try {
+                val res = WeatherService.fetchForecast(lat.toDouble(), lon.toDouble())
+                syncWeatherDays(res.days)
+            } catch (e: Exception) {
+                log("Auto weather sync skipped: ${e.message}")
+            }
+        }
     }
 
     fun syncWeatherDays(days: List<CyProtocol.WeatherDay>) {
@@ -380,13 +416,14 @@ class WatchBleManager private constructor(private val context: Context) {
             return
         }
         if (isPushingDial) return
+        gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
         pendingPushFiles.clear()
         pendingPushFiles.addAll(files)
         pushFileIndex = 0
         postCustomDialPacket = customDialPacket
         isPushingDial = true
         _pushProgress.value = 0f
-        startCurrentFilePush()
+        mainHandler.postDelayed({ startCurrentFilePush() }, 120L)
     }
 
     private fun startCurrentFilePush() {
@@ -504,7 +541,7 @@ class WatchBleManager private constructor(private val context: Context) {
                         if (err == 0) {
                             log("File ${pushFileIndex + 1} verified!")
                             pushFileIndex++
-                            startCurrentFilePush()
+                            mainHandler.postDelayed({ startCurrentFilePush() }, 150L)
                         } else {
                             resetDialPushState()
                             _pushStatus.value = "Verify error ($err)"

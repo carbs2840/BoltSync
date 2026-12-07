@@ -359,9 +359,9 @@ object CyProtocol {
         wrapper[2] = (ab2Len and 0xFF).toByte()
         wrapper[3] = ((ab2Len ushr 8) and 0xFF).toByte()
         wrapper[4] = ((ab2Len ushr 16) and 0xFF).toByte()
-        wrapper[5] = (width and 0xFF).toByte()
-        wrapper[6] = (((width ushr 8) and 0x0F) or ((height and 0x0F) shl 4)).toByte()
-        wrapper[7] = ((height ushr 4) and 0xFF).toByte()
+        wrapper[5] = (height and 0xFF).toByte()
+        wrapper[6] = (((height ushr 8) and 0x0F) or ((width and 0x0F) shl 4)).toByte()
+        wrapper[7] = ((width ushr 4) and 0xFF).toByte()
         return wrapper + ab2Bytes
     }
 
