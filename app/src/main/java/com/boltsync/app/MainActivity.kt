@@ -57,6 +57,7 @@ import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.boltsync.app.ble.CyProtocol
 import com.boltsync.app.ble.WatchBleManager
+import com.boltsync.app.notify.BoltNotificationListener
 import com.boltsync.app.update.UpdateChecker
 import com.boltsync.app.weather.WeatherService
 import com.boltsync.app.weather.WeatherSyncWorker
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
 fun BoltSyncApp(ble: WatchBleManager) {
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    var overlayScreen by remember { mutableStateOf<String?>(null) } // "settings" or "logs"
+    var overlayScreen by remember { mutableStateOf<String?>(null) }
 
     val requiredPermissions = remember {
         buildList {
@@ -324,23 +325,39 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
     editingAlarm?.let { al ->
         var h by remember(al) { mutableIntStateOf(al.hour) }
         var m by remember(al) { mutableIntStateOf(al.minute) }
+        var days by remember(al) { mutableStateOf(al.days.copyOf()) }
+        val dayNames = listOf("S", "M", "T", "W", "T", "F", "S")
         AlertDialog(
             onDismissRequest = { editingAlarm = null },
             title = { Text("Edit Alarm ${al.slot + 1}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("%02d:%02d".format(h, m), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { h = (h + 23) % 24 }) { Text("-1h") }
                         OutlinedButton(onClick = { h = (h + 1) % 24 }) { Text("+1h") }
                         OutlinedButton(onClick = { m = (m + 55) % 60 }) { Text("-5m") }
                         OutlinedButton(onClick = { m = (m + 5) % 60 }) { Text("+5m") }
                     }
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        dayNames.forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = days[idx],
+                                onClick = {
+                                    val next = days.copyOf()
+                                    next[idx] = !next[idx]
+                                    days = next
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    ble.saveAlarm(al.copy(hour = h, minute = m, enabled = true))
+                    val safeDays = if (days.any { it }) days else BooleanArray(7) { true }
+                    ble.saveAlarm(al.copy(hour = h, minute = m, days = safeDays, enabled = true))
                     editingAlarm = null
                 }) { Text("Save") }
             },
@@ -496,7 +513,7 @@ fun HealthTab(ble: WatchBleManager) {
                     }
                     Text("Steps: ${health.steps}", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4FC3F7))
                     Text("Distance: ${"%.2f".format(health.distanceMeters / 1000f)} km (${health.distanceMeters} m)")
-                    Text("Calories: ${health.calories}")
+                    Text("Calories: ${"%.1f".format(health.caloriesRaw / 1000f)} kcal")
                 }
             }
         }
@@ -577,7 +594,7 @@ fun DialsTab(ble: WatchBleManager) {
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            localMsg = "Packing ${resolution}x$resolution (2048-color Median-Cut ABM)..."
+            localMsg = "Packing ${resolution}x$resolution (smooth 2048-color ABM)..."
             val res = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
@@ -731,7 +748,7 @@ fun MusicTab() {
                 }.sortedBy { it.name }
                 status = "Watch USB connected: ${watchSongs.size} audio file(s)"
             } else {
-                status = "USB drive disconnected—tap 'Select Watch USB Drive' when plugged in."
+                status = "USB drive disconnected—tap 'Select Watch USB' when plugged in."
                 watchSongs = emptyList()
             }
         } catch (e: Exception) {
@@ -796,7 +813,7 @@ fun MusicTab() {
                             onClick = { songPicker.launch(arrayOf("audio/*")) }
                         ) { Text(if (isCopying) "Copying..." else "Copy Songs") }
                     }
-                    Text("Note: Stock watch firmware only supports music transfer over USB cable (via OTG on phone or PC), not wirelessly over Bluetooth.", fontSize = 11.sp, color = Color.Gray)
+                    Text("Note: Stock watch firmware only supports music transfer over USB cable (PC or compatible OTG), not wirelessly over Bluetooth.", fontSize = 11.sp, color = Color.Gray)
                 }
             }
         }
@@ -830,6 +847,8 @@ private fun isRemoteNewer(tag: String): Boolean {
     return verStr != BuildConfig.VERSION_NAME
 }
 
+data class InstalledAppItem(val label: String, val pkg: String)
+
 @Composable
 fun SettingsTab(ble: WatchBleManager) {
     val context = LocalContext.current
@@ -844,7 +863,16 @@ fun SettingsTab(ble: WatchBleManager) {
     val watchSpecs by ble.watchSpecs.collectAsState()
 
     var fwdNotifs by remember { mutableStateOf(prefs.getBoolean("fwd_notifs", true)) }
-    val notifAccessGranted = remember(isConnected) {
+    var allowAllApps by remember { mutableStateOf(prefs.getBoolean("notif_allow_all", false)) }
+    var allowedPkgs by remember {
+        mutableStateOf(
+            (prefs.getStringSet("notif_allowed_pkgs", BoltNotificationListener.DEFAULT_ALLOWED)
+                ?: BoltNotificationListener.DEFAULT_ALLOWED).toSet()
+        )
+    }
+    var showAppsDialog by remember { mutableStateOf(false) }
+
+    val notifAccessGranted = remember(isConnected, showAppsDialog) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
 
@@ -881,8 +909,8 @@ fun SettingsTab(ble: WatchBleManager) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Phone Notifications -> Watch", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (notifAccessGranted) "Notification Access: Granted" else "Notification Access: Not granted yet",
-                        fontSize = 13.sp,
+                        if (notifAccessGranted) "Notification Access: Granted" else "Notification Access: Not granted (App Info -> ⋮ -> Allow restricted settings)",
+                        fontSize = 12.sp,
                         color = if (notifAccessGranted) Color(0xFF81C784) else Color(0xFFFFB74D)
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -899,9 +927,17 @@ fun SettingsTab(ble: WatchBleManager) {
                         Button(onClick = {
                             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }) { Text("Notification Access") }
+                        OutlinedButton(onClick = { showAppsDialog = true }) {
+                            Text("Allowed Apps (${if (allowAllApps) "All" else allowedPkgs.size})")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = isConnected, onClick = {
-                            ble.pushNotification(6, "BoltSync: Test notification working!")
-                        }) { Text("Test Watch Alert") }
+                            ble.pushNotification(1, "BoltSync: Test SMS Alert")
+                        }) { Text("Test Alert") }
+                        OutlinedButton(enabled = isConnected, onClick = {
+                            ble.disableWatchDnd()
+                        }) { Text("Disable Watch DND") }
                     }
                 }
             }
@@ -1006,6 +1042,83 @@ fun SettingsTab(ble: WatchBleManager) {
                 }
             }
         }
+    }
+
+    if (showAppsDialog) {
+        var appQuery by remember { mutableStateOf("") }
+        val installedApps by produceState<List<InstalledAppItem>>(initialValue = emptyList()) {
+            value = withContext(Dispatchers.IO) {
+                val pm = context.packageManager
+                pm.getInstalledApplications(0)
+                    .filter { it.packageName != context.packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+                    .map { InstalledAppItem(pm.getApplicationLabel(it).toString(), it.packageName) }
+                    .sortedWith(compareByDescending<InstalledAppItem> { allowedPkgs.contains(it.pkg) }.thenBy { it.label.lowercase() })
+            }
+        }
+        val filtered = remember(installedApps, appQuery) {
+            if (appQuery.isBlank()) installedApps
+            else installedApps.filter { it.label.contains(appQuery, true) || it.pkg.contains(appQuery, true) }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showAppsDialog = false },
+            title = { Text("Allowed Notification Apps") },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Allow All Apps", fontWeight = FontWeight.Medium)
+                        Switch(
+                            checked = allowAllApps,
+                            onCheckedChange = {
+                                allowAllApps = it
+                                prefs.edit().putBoolean("notif_allow_all", it).apply()
+                            }
+                        )
+                    }
+                    if (!allowAllApps) {
+                        OutlinedTextField(
+                            value = appQuery,
+                            onValueChange = { appQuery = it },
+                            label = { Text("Search apps") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items(filtered, key = { it.pkg }) { app ->
+                                val checked = allowedPkgs.contains(app.pkg)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        val next = allowedPkgs.toMutableSet()
+                                        if (checked) next.remove(app.pkg) else next.add(app.pkg)
+                                        allowedPkgs = next
+                                        prefs.edit().putStringSet("notif_allowed_pkgs", HashSet(next)).apply()
+                                    }.padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(app.label, fontSize = 14.sp)
+                                        Text(app.pkg, fontSize = 10.sp, color = Color.Gray)
+                                    }
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isOn ->
+                                            val next = allowedPkgs.toMutableSet()
+                                            if (isOn) next.add(app.pkg) else next.remove(app.pkg)
+                                            allowedPkgs = next
+                                            prefs.edit().putStringSet("notif_allowed_pkgs", HashSet(next)).apply()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppsDialog = false }) { Text("Done") }
+            }
+        )
     }
 }
 

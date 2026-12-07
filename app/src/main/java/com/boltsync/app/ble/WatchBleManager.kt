@@ -37,7 +37,7 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     data class ScannedDevice(val name: String, val address: String, val rssi: Int)
-    data class HealthStats(val steps: Int = 0, val distanceMeters: Int = 0, val calories: Int = 0)
+    data class HealthStats(val steps: Int = 0, val distanceMeters: Int = 0, val caloriesRaw: Int = 0)
     data class SleepStats(val deepMin: Int = 0, val lightMin: Int = 0, val awakeMin: Int = 0, val start: String = "", val end: String = "")
 
     private data class WriteOp(val service: UUID, val charUuid: UUID, val data: ByteArray, var retries: Int = 0)
@@ -131,6 +131,7 @@ class WatchBleManager private constructor(private val context: Context) {
     private var refreshDialsAfterPush = false
 
     private val dialHexBuffer = StringBuilder()
+    private var sportPkt0: ByteArray? = null
     private val infoChars = listOf(
         CyProtocol.CHAR_FIRMWARE_REV,
         CyProtocol.CHAR_MODEL_NUM,
@@ -165,8 +166,7 @@ class WatchBleManager private constructor(private val context: Context) {
                 }
             }
             _knownDevices.value = map.values.toList()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun log(msg: String) {
@@ -177,9 +177,7 @@ class WatchBleManager private constructor(private val context: Context) {
         }
     }
 
-    fun clearLogs() {
-        _logs.value = emptyList()
-    }
+    fun clearLogs() { _logs.value = emptyList() }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -196,10 +194,7 @@ class WatchBleManager private constructor(private val context: Context) {
 
     fun startScan() {
         refreshKnownDevices()
-        val scanner = adapter?.bluetoothLeScanner ?: run {
-            log("BLE scanner unavailable")
-            return
-        }
+        val scanner = adapter?.bluetoothLeScanner ?: run { log("BLE scanner unavailable"); return }
         _scannedDevices.value = emptyList()
         _isScanning.value = true
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
@@ -473,6 +468,10 @@ class WatchBleManager private constructor(private val context: Context) {
         sendNormal(CyProtocol.packSetBrightScreen(enable))
     }
 
+    fun disableWatchDnd() {
+        sendNormal(CyProtocol.packDisableDnd())
+    }
+
     fun saveAlarm(alarm: CyProtocol.AlarmItem) {
         val updated = _alarms.value.toMutableList()
         if (alarm.slot in updated.indices) updated[alarm.slot] = alarm
@@ -484,7 +483,7 @@ class WatchBleManager private constructor(private val context: Context) {
         if (!_isConnected.value || isPushingDial) return
         val pkts = CyProtocol.packNotificationPackets(msgType, message)
         pkts.forEachIndexed { idx, pkt ->
-            mainHandler.postDelayed({ sendNormal(pkt) }, idx * 15L)
+            mainHandler.postDelayed({ sendNormal(pkt) }, idx * 20L)
         }
     }
 
@@ -569,11 +568,10 @@ class WatchBleManager private constructor(private val context: Context) {
         sendFileWrite(slice)
     }
 
-    private fun u32BE(b: ByteArray, off: Int): Int =
-        ((b[off].toInt() and 0xFF) shl 24) or
-            ((b[off + 1].toInt() and 0xFF) shl 16) or
-            ((b[off + 2].toInt() and 0xFF) shl 8) or
-            (b[off + 3].toInt() and 0xFF)
+    private fun u24BE(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 16) or
+            ((b[off + 1].toInt() and 0xFF) shl 8) or
+            (b[off + 2].toInt() and 0xFF)
 
     private fun u16BE(b: ByteArray, off: Int): Int =
         ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
@@ -590,12 +588,18 @@ class WatchBleManager private constructor(private val context: Context) {
                 CyProtocol.CMD_BRIGHT_SCREEN -> if (value.size >= 3 && (value[1].toInt() and 0xFF) == 1) {
                     _raiseToWake.value = (value[2].toInt() and 0xFF) == 1
                 }
-                CyProtocol.CMD_TOTAL_SPORT -> if (value.size >= 19) {
-                    _healthStats.value = HealthStats(
-                        steps = u32BE(value, 7),
-                        distanceMeters = u32BE(value, 11),
-                        calories = u32BE(value, 15)
-                    )
+                CyProtocol.CMD_TOTAL_SPORT -> if (value.size >= 14) {
+                    val sub = value[1].toInt() and 0xFF
+                    if (sub == 0) {
+                        sportPkt0 = value.copyOf()
+                    } else if (sub == 1) {
+                        val p0 = sportPkt0
+                        val dist = if (p0 != null && p0.size >= 9) u24BE(p0, 6) else 0
+                        val steps = u24BE(value, 8)
+                        val calRaw = u24BE(value, 11)
+                        _healthStats.value = HealthStats(steps = steps, distanceMeters = dist, caloriesRaw = calRaw)
+                        sportPkt0 = null
+                    }
                 }
                 CyProtocol.CMD_TOTAL_SLEEP -> if (value.size >= 14) {
                     val sH = CyProtocol.fromBcd(value[4]); val sM = CyProtocol.fromBcd(value[5])
@@ -610,14 +614,16 @@ class WatchBleManager private constructor(private val context: Context) {
                 }
                 CyProtocol.CMD_START_MEASURE -> if (value.size >= 6) {
                     val type = value[1].toInt() and 0xFF
-                    val ok = (value[2].toInt() and 0xFF) == 0
-                    if (ok) {
+                    val status = value[2].toInt() and 0xFF
+                    if (status == 0) {
                         _measureResult.value = when (type) {
                             1 -> "Heart Rate: ${value[3].toInt() and 0xFF} bpm"
                             2 -> "Blood Pressure: ${value[4].toInt() and 0xFF}/${value[5].toInt() and 0xFF} mmHg"
                             3 -> "SpO2: ${value[3].toInt() and 0xFF}%"
                             else -> _measureResult.value
                         }
+                    } else {
+                        _measureResult.value = "Measuring / Wear watch snugly (status=$status)"
                     }
                 }
                 CyProtocol.CMD_CLOCK_GET -> if (value.size >= 12) {

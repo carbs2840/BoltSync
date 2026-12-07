@@ -3,6 +3,7 @@ package com.boltsync.app.ble
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.UUID
@@ -28,6 +29,7 @@ object CyProtocol {
     const val CMD_BATTERY = 3
     const val CMD_DEVICE_TYPE = 4
     const val CMD_BRIGHT_SCREEN = 5
+    const val CMD_NOT_REMIND = 6
     const val CMD_TOTAL_SPORT = 10
     const val CMD_AUTH_BIND = 16
     const val CMD_WEATHER_SWITCH = 25
@@ -135,7 +137,9 @@ object CyProtocol {
     fun packStopMeasure(type: Int): ByteArray = packCommand(CMD_STOP_MEASURE, null, byteArrayOf(type.toByte()))
     fun packGetBrightScreen(): ByteArray = packCommand(CMD_BRIGHT_SCREEN, OPS_READ)
     fun packSetBrightScreen(enable: Boolean): ByteArray =
-        packCommand(CMD_BRIGHT_SCREEN, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, 4))
+        packCommand(CMD_BRIGHT_SCREEN, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, 0))
+    fun packDisableDnd(): ByteArray =
+        packCommand(CMD_NOT_REMIND, OPS_WRITE, byteArrayOf(2, 22, 0, 8, 0))
     fun packGetClock(slot: Int): ByteArray = packCommand(CMD_CLOCK_GET, null, byteArrayOf(slot.toByte()))
 
     fun packSetClock(alarm: AlarmItem): ByteArray {
@@ -281,18 +285,14 @@ object CyProtocol {
     private fun quantizeMedianCut2048(counts: IntArray): Pair<IntArray, IntArray> {
         val uniqueList = IntArray(counts.count { it > 0 })
         var uIdx = 0
-        for (c in 0 until 65536) {
-            if (counts[c] > 0) uniqueList[uIdx++] = c
-        }
+        for (c in 0 until 65536) if (counts[c] > 0) uniqueList[uIdx++] = c
         if (uniqueList.size <= 3950) {
             val remap = IntArray(65536) { it }
             return uniqueList to remap
         }
         val buckets = mutableListOf(uniqueList)
         while (buckets.size < 2048) {
-            var bestIdx = -1
-            var bestRange = -1
-            var bestChannel = 0
+            var bestIdx = -1; var bestRange = -1; var bestChannel = 0
             for (i in buckets.indices) {
                 val b = buckets[i]
                 if (b.size < 2) continue
@@ -345,11 +345,12 @@ object CyProtocol {
         val scale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height)
         val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         val m = Matrix().apply {
             postScale(scale, scale)
             postTranslate((dstW - src.width * scale) / 2f, (dstH - src.height * scale) / 2f)
         }
-        canvas.drawBitmap(src, m, null)
+        canvas.drawBitmap(src, m, paint)
         return out
     }
 
@@ -372,7 +373,45 @@ object CyProtocol {
         val colorCount = palette.size
         val colorToIdx = HashMap<Int, Int>(colorCount * 2)
         for (i in palette.indices) colorToIdx[palette[i]] = i + 1
-        val indices = IntArray(totalPixels) { colorToIdx[remap[raw565[it]]] ?: 1 }
+
+        // Apply subtle Floyd-Steinberg error diffusion if quantized
+        val indices = IntArray(totalPixels)
+        if (colorToIdx.size < 3950 && counts.count { it > 0 } > 3950) {
+            val rErr = IntArray(width + 2)
+            val gErr = IntArray(width + 2)
+            val bErr = IntArray(width + 2)
+            val rNext = IntArray(width + 2)
+            val gNext = IntArray(width + 2)
+            val bNext = IntArray(width + 2)
+            for (y in 0 until height) {
+                rNext.fill(0); gNext.fill(0); bNext.fill(0)
+                for (x in 0 until width) {
+                    val idx = y * width + x
+                    val px = argb[idx]
+                    val r = (((px ushr 16) and 0xFF) + rErr[x + 1]).coerceIn(0, 255)
+                    val g = (((px ushr 8) and 0xFF) + gErr[x + 1]).coerceIn(0, 255)
+                    val b = ((px and 0xFF) + bErr[x + 1]).coerceIn(0, 255)
+                    val c16 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+                    val mapped = remap[c16]
+                    indices[idx] = colorToIdx[mapped] ?: 1
+                    val mr = ((mapped ushr 11) and 0x1F) * 255 / 31
+                    val mg = ((mapped ushr 5) and 0x3F) * 255 / 63
+                    val mb = (mapped and 0x1F) * 255 / 31
+                    val er = (r - mr) / 2
+                    val eg = (g - mg) / 2
+                    val eb = (b - mb) / 2
+                    rErr[x + 2] += (er * 7) / 16; gErr[x + 2] += (eg * 7) / 16; bErr[x + 2] += (eb * 7) / 16
+                    rNext[x] += (er * 3) / 16; gNext[x] += (eg * 3) / 16; bNext[x] += (eb * 3) / 16
+                    rNext[x + 1] += (er * 5) / 16; gNext[x + 1] += (eg * 5) / 16; bNext[x + 1] += (eb * 5) / 16
+                    rNext[x + 2] += er / 16; gNext[x + 2] += eg / 16; bNext[x + 2] += eb / 16
+                }
+                System.arraycopy(rNext, 0, rErr, 0, width + 2)
+                System.arraycopy(gNext, 0, gErr, 0, width + 2)
+                System.arraycopy(bNext, 0, bErr, 0, width + 2)
+            }
+        } else {
+            for (i in 0 until totalPixels) indices[i] = colorToIdx[remap[raw565[i]]] ?: 1
+        }
 
         val totalSyms = colorCount + 1
         var bitsPerIndex = 1

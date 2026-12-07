@@ -8,6 +8,21 @@ import com.boltsync.app.ble.WatchBleManager
 
 class BoltNotificationListener : NotificationListenerService() {
 
+    companion object {
+        val DEFAULT_ALLOWED = setOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "org.telegram.messenger",
+            "com.instagram.android",
+            "com.discord",
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.google.android.dialer",
+            "com.android.dialer",
+            "com.google.android.gm"
+        )
+    }
+
     private var lastKey = ""
     private var lastTime = 0L
 
@@ -15,6 +30,13 @@ class BoltNotificationListener : NotificationListenerService() {
         val prefs = getSharedPreferences("boltsync_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("fwd_notifs", true)) return
         if (sbn.packageName == packageName) return
+
+        val allowAll = prefs.getBoolean("notif_allow_all", false)
+        if (!allowAll) {
+            val allowed = prefs.getStringSet("notif_allowed_pkgs", DEFAULT_ALLOWED) ?: DEFAULT_ALLOWED
+            if (!allowed.contains(sbn.packageName)) return
+        }
+
         val n = sbn.notification ?: return
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
