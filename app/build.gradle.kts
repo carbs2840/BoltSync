@@ -8,7 +8,7 @@ val buildRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 
 android {
     namespace = "com.boltsync.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.boltsync.app"
