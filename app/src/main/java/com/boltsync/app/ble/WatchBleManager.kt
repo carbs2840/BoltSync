@@ -10,13 +10,17 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.boltsync.app.health.HealthDb
 import com.boltsync.app.weather.WeatherService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.LinkedList
+import java.util.Locale
 import java.util.UUID
 
 @SuppressLint("MissingPermission")
@@ -41,11 +45,13 @@ class WatchBleManager private constructor(private val context: Context) {
     data class SleepStats(val deepMin: Int = 0, val lightMin: Int = 0, val awakeMin: Int = 0, val start: String = "", val end: String = "")
 
     private data class WriteOp(val service: UUID, val charUuid: UUID, val data: ByteArray, var retries: Int = 0)
+    private data class HealthStep(val cmd: ByteArray, val expectedOpcode: Int, val label: String)
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(Dispatchers.IO)
+    private val db = HealthDb.getInstance(context)
 
     private var gatt: BluetoothGatt? = null
     private var negotiatedMtu = 247
@@ -100,8 +106,20 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _sleepStats = MutableStateFlow(SleepStats())
     val sleepStats: StateFlow<SleepStats> = _sleepStats
 
-    private val _measureResult = MutableStateFlow("Idle")
-    val measureResult: StateFlow<String> = _measureResult
+    private val _history30Days = MutableStateFlow<List<HealthDb.DailyRecord>>(db.loadLast30Days())
+    val history30Days: StateFlow<List<HealthDb.DailyRecord>> = _history30Days
+
+    private val _selectedDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()))
+    val selectedDate: StateFlow<String> = _selectedDate
+
+    private val _selectedHr = MutableStateFlow<List<HealthDb.HrPoint>>(db.loadHrForDate(_selectedDate.value))
+    val selectedHr: StateFlow<List<HealthDb.HrPoint>> = _selectedHr
+
+    private val _selectedSpo2 = MutableStateFlow<List<HealthDb.Spo2Point>>(db.loadSpo2ForDate(_selectedDate.value))
+    val selectedSpo2: StateFlow<List<HealthDb.Spo2Point>> = _selectedSpo2
+
+    private val _healthSyncStatus = MutableStateFlow("")
+    val healthSyncStatus: StateFlow<String> = _healthSyncStatus
 
     private val _raiseToWake = MutableStateFlow<Boolean?>(null)
     val raiseToWake: StateFlow<Boolean?> = _raiseToWake
@@ -132,6 +150,16 @@ class WatchBleManager private constructor(private val context: Context) {
 
     private val dialHexBuffer = StringBuilder()
     private var sportPkt0: ByteArray? = null
+    private var sportCurrentDate = ""
+    private val hrPackets = mutableListOf<ByteArray>()
+    private var hrTotalPackets = 0
+    private val timingPackets = mutableListOf<ByteArray>()
+    private var timingTotalPackets = 0
+
+    private val healthQueue = LinkedList<HealthStep>()
+    private var activeHealthStep: HealthStep? = null
+    private val healthTimeoutRunnable = Runnable { advanceHealthQueue() }
+
     private val infoChars = listOf(
         CyProtocol.CHAR_FIRMWARE_REV,
         CyProtocol.CHAR_MODEL_NUM,
@@ -152,6 +180,27 @@ class WatchBleManager private constructor(private val context: Context) {
             .putString(KEY_MAC, mac)
             .putString(KEY_NAME, name)
             .apply()
+    }
+
+    fun selectHistoryDate(date: String) {
+        _selectedDate.value = date
+        _selectedHr.value = db.loadHrForDate(date)
+        _selectedSpo2.value = db.loadSpo2ForDate(date)
+    }
+
+    private fun refreshDbFlows() {
+        val list = db.loadLast30Days()
+        _history30Days.value = list
+        val sel = _selectedDate.value
+        _selectedHr.value = db.loadHrForDate(sel)
+        _selectedSpo2.value = db.loadSpo2ForDate(sel)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        list.firstOrNull { it.date == today }?.let { rec ->
+            _healthStats.value = HealthStats(rec.steps, rec.distanceMeters, rec.caloriesRaw)
+            if (rec.totalSleepMin > 0) {
+                _sleepStats.value = SleepStats(rec.deepMin, rec.lightMin, rec.awakeMin, rec.sleepStart, rec.sleepEnd)
+            }
+        }
     }
 
     fun refreshKnownDevices() {
@@ -222,6 +271,9 @@ class WatchBleManager private constructor(private val context: Context) {
 
     fun disconnect() {
         resetDialPushState()
+        healthQueue.clear()
+        activeHealthStep = null
+        mainHandler.removeCallbacks(healthTimeoutRunnable)
         writeQueue.clear()
         isWriting = false
         gatt?.disconnect()
@@ -278,6 +330,8 @@ class WatchBleManager private constructor(private val context: Context) {
                     _isConnected.value = false
                     _connState.value = "Disconnected ($status)"
                     resetDialPushState()
+                    healthQueue.clear()
+                    activeHealthStep = null
                     writeQueue.clear()
                     isWriting = false
                     log("Disconnected (status=$status)")
@@ -289,10 +343,7 @@ class WatchBleManager private constructor(private val context: Context) {
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             mainHandler.post {
-                if (status != BluetoothGatt.GATT_SUCCESS) {
-                    log("Service discovery failed: $status")
-                    return@post
-                }
+                if (status != BluetoothGatt.GATT_SUCCESS) { log("Service discovery failed: $status"); return@post }
                 log("Services discovered! Requesting MTU 512...")
                 g.requestMtu(512)
             }
@@ -436,31 +487,38 @@ class WatchBleManager private constructor(private val context: Context) {
         sendNormal(CyProtocol.packGetBattery())
         sendNormal(CyProtocol.packGetFunction())
         sendNormal(CyProtocol.packGetBrightScreen())
-        sendNormal(CyProtocol.packGetTotalSport(0))
-        sendNormal(CyProtocol.packGetTotalSleep(0))
         (0..4).forEach { sendNormal(CyProtocol.packGetClock(it)) }
         sendNormal(CyProtocol.packGetAllDials())
+        syncHealthDays(days = 2)
         autoSyncSavedWeatherIfAny()
     }
 
-    fun refreshHealth() {
-        sendNormal(CyProtocol.packGetTotalSport(0))
-        sendNormal(CyProtocol.packGetTotalSleep(0))
-    }
-
-    fun startHealthMeasure(type: Int) {
-        _measureResult.value = when (type) {
-            1 -> "Measuring Heart Rate..."
-            2 -> "Measuring Blood Pressure..."
-            3 -> "Measuring SpO2..."
-            else -> "Measuring..."
+    fun syncHealthDays(days: Int = 7) {
+        if (!_isConnected.value) return
+        healthQueue.clear()
+        mainHandler.removeCallbacks(healthTimeoutRunnable)
+        for (d in 0 until days) {
+            val label = if (d == 0) "Today" else "${d}d ago"
+            healthQueue.add(HealthStep(CyProtocol.packGetTotalSport(d), CyProtocol.CMD_TOTAL_SPORT, "Steps $label"))
+            healthQueue.add(HealthStep(CyProtocol.packGetTotalSleep(d), CyProtocol.CMD_TOTAL_SLEEP, "Sleep $label"))
+            healthQueue.add(HealthStep(CyProtocol.packTimingHr(d), CyProtocol.CMD_TIMING_HR, "HR $label"))
+            healthQueue.add(HealthStep(CyProtocol.packTimingData(1, d), CyProtocol.CMD_TIMING_DATA, "SpO2 $label"))
         }
-        sendNormal(CyProtocol.packStartMeasure(type))
+        advanceHealthQueue()
     }
 
-    fun stopHealthMeasure(type: Int) {
-        sendNormal(CyProtocol.packStopMeasure(type))
-        _measureResult.value = "Stopped"
+    private fun advanceHealthQueue() {
+        mainHandler.removeCallbacks(healthTimeoutRunnable)
+        val next = healthQueue.poll()
+        activeHealthStep = next
+        if (next == null) {
+            _healthSyncStatus.value = "Watch health sync complete!"
+            refreshDbFlows()
+            return
+        }
+        _healthSyncStatus.value = "Syncing ${next.label}..."
+        sendNormal(next.cmd)
+        mainHandler.postDelayed(healthTimeoutRunnable, 1200L)
     }
 
     fun setRaiseToWake(enable: Boolean) {
@@ -569,18 +627,132 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     private fun u24BE(b: ByteArray, off: Int): Int =
-        ((b[off].toInt() and 0xFF) shl 16) or
-            ((b[off + 1].toInt() and 0xFF) shl 8) or
-            (b[off + 2].toInt() and 0xFF)
+        ((b[off].toInt() and 0xFF) shl 16) or ((b[off + 1].toInt() and 0xFF) shl 8) or (b[off + 2].toInt() and 0xFF)
+
+    private fun u32LE(b: ByteArray, off: Int): Long =
+        (b[off].toLong() and 0xFF) or
+            ((b[off + 1].toLong() and 0xFF) shl 8) or
+            ((b[off + 2].toLong() and 0xFF) shl 16) or
+            ((b[off + 3].toLong() and 0xFF) shl 24)
+
+    private fun u16LE(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
 
     private fun u16BE(b: ByteArray, off: Int): Int =
         ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+
+    private fun handleTimingHr(pkt: ByteArray) {
+        if (pkt.size < 15) return
+        val sub = pkt[1].toInt() and 0xFF
+        if (sub == 255) {
+            if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_HR) advanceHealthQueue()
+            return
+        }
+        if (sub == 0) {
+            hrTotalPackets = pkt[2].toInt() and 0xFF
+            hrPackets.clear()
+        }
+        hrPackets.add(pkt)
+        if (hrTotalPackets >= 3 && hrPackets.size >= hrTotalPackets) {
+            val dataPkts = hrPackets.drop(1)
+            hrPackets.clear()
+            if (dataPkts.size >= 2) {
+                val p0 = dataPkts[0]
+                val tsMs = u32LE(p0, 2) * 1000L
+                if (tsMs > 0L) {
+                    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                    val dateStr = fmt.format(Date(tsMs))
+                    val midnightSec = (fmt.parse(dateStr)?.time ?: tsMs) / 1000L
+                    val pts = mutableListOf<HealthDb.HrPoint>()
+                    var slot = 0
+                    for (idx in 6..14) {
+                        val v = p0[idx].toInt() and 0xFF
+                        if (v > 0) pts.add(HealthDb.HrPoint(midnightSec + slot * 300L, v))
+                        slot++
+                    }
+                    for (k in 1 until dataPkts.size - 1) {
+                        val b = dataPkts[k]
+                        for (idx in 2..14) {
+                            val v = b[idx].toInt() and 0xFF
+                            if (v > 0) pts.add(HealthDb.HrPoint(midnightSec + slot * 300L, v))
+                            slot++
+                        }
+                    }
+                    val last = dataPkts.last()
+                    for (idx in 2..7) {
+                        val v = last[idx].toInt() and 0xFF
+                        if (v > 0) pts.add(HealthDb.HrPoint(midnightSec + slot * 300L, v))
+                        slot++
+                    }
+                    db.saveHrSamples(dateStr, pts)
+                    log("Saved ${pts.size} HR points for $dateStr")
+                    refreshDbFlows()
+                }
+            }
+            if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_HR) advanceHealthQueue()
+        }
+    }
+
+    private fun handleTimingData(pkt: ByteArray) {
+        if (pkt.size < 19) return
+        val type = pkt[1].toInt() and 0xFF
+        val sub = pkt[2].toInt() and 0xFF
+        if (sub == 255) {
+            if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_DATA) advanceHealthQueue()
+            return
+        }
+        if (sub == 0) {
+            timingTotalPackets = pkt[3].toInt() and 0xFF
+            timingPackets.clear()
+        }
+        timingPackets.add(pkt)
+        if (timingTotalPackets >= 3 && timingPackets.size >= timingTotalPackets) {
+            val dataPkts = timingPackets.drop(1)
+            timingPackets.clear()
+            if (type == 1 && dataPkts.size >= 2) { // SpO2 (BO)
+                val p0 = dataPkts[0]
+                val tsMs = u32LE(p0, 3) * 1000L
+                if (tsMs > 0L) {
+                    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                    val dateStr = fmt.format(Date(tsMs))
+                    val midnightSec = (fmt.parse(dateStr)?.time ?: tsMs) / 1000L
+                    val pts = mutableListOf<HealthDb.Spo2Point>()
+                    var slot = 0
+                    for (i6 in 0 until 12 step 2) {
+                        val v = u16LE(p0, 7 + i6)
+                        if (v in 50..100) pts.add(HealthDb.Spo2Point(midnightSec + slot * 300L, v))
+                        slot++
+                    }
+                    for (k in 1 until dataPkts.size - 1) {
+                        val b = dataPkts[k]
+                        for (i5 in 3 until 19 step 2) {
+                            val v = u16LE(b, i5)
+                            if (v in 50..100) pts.add(HealthDb.Spo2Point(midnightSec + slot * 300L, v))
+                            slot++
+                        }
+                    }
+                    val last = dataPkts.last()
+                    for (i11 in 3 until 7 step 2) {
+                        val v = u16LE(last, i11)
+                        if (v in 50..100) pts.add(HealthDb.Spo2Point(midnightSec + slot * 300L, v))
+                        slot++
+                    }
+                    db.saveSpo2Samples(dateStr, pts)
+                    log("Saved ${pts.size} SpO2 points for $dateStr")
+                    refreshDbFlows()
+                }
+            }
+            if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_DATA) advanceHealthQueue()
+        }
+    }
 
     private fun handleNotify(uuid: UUID, value: ByteArray) {
         val hex = CyProtocol.bytesToHex(value)
         if (uuid == CyProtocol.CHAR_NORMAL_NOTIFY && value.isNotEmpty()) {
             val cmd = value[0].toInt() and 0xFF
-            if (cmd != CyProtocol.CMD_GET_ALL_DIAL) log("RX <- $hex")
+            if (cmd != CyProtocol.CMD_GET_ALL_DIAL && cmd != CyProtocol.CMD_TIMING_HR && cmd != CyProtocol.CMD_TIMING_DATA) {
+                log("RX <- $hex")
+            }
             when (cmd) {
                 CyProtocol.CMD_BATTERY -> if (value.size >= 2) {
                     _battery.value = value[1].toInt() and 0xFF
@@ -592,40 +764,41 @@ class WatchBleManager private constructor(private val context: Context) {
                     val sub = value[1].toInt() and 0xFF
                     if (sub == 0) {
                         sportPkt0 = value.copyOf()
+                        val yy = CyProtocol.fromBcd(value[3])
+                        val mm = CyProtocol.fromBcd(value[4])
+                        val dd = CyProtocol.fromBcd(value[5])
+                        sportCurrentDate = "%04d-%02d-%02d".format(yy + 2000, mm, dd)
                     } else if (sub == 1) {
                         val p0 = sportPkt0
                         val dist = if (p0 != null && p0.size >= 9) u24BE(p0, 6) else 0
                         val steps = u24BE(value, 8)
                         val calRaw = u24BE(value, 11)
-                        _healthStats.value = HealthStats(steps = steps, distanceMeters = dist, caloriesRaw = calRaw)
+                        if (sportCurrentDate.isNotEmpty()) {
+                            db.saveSport(sportCurrentDate, steps, dist, calRaw)
+                            refreshDbFlows()
+                        }
                         sportPkt0 = null
+                        if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TOTAL_SPORT) advanceHealthQueue()
+                    } else if (sub == 255 && activeHealthStep?.expectedOpcode == CyProtocol.CMD_TOTAL_SPORT) {
+                        advanceHealthQueue()
                     }
                 }
                 CyProtocol.CMD_TOTAL_SLEEP -> if (value.size >= 14) {
-                    val sH = CyProtocol.fromBcd(value[4]); val sM = CyProtocol.fromBcd(value[5])
-                    val eH = CyProtocol.fromBcd(value[6]); val eM = CyProtocol.fromBcd(value[7])
-                    _sleepStats.value = SleepStats(
-                        deepMin = u16BE(value, 8),
-                        lightMin = u16BE(value, 10),
-                        awakeMin = u16BE(value, 12),
-                        start = "%02d:%02d".format(sH, sM),
-                        end = "%02d:%02d".format(eH, eM)
-                    )
-                }
-                CyProtocol.CMD_START_MEASURE -> if (value.size >= 6) {
-                    val type = value[1].toInt() and 0xFF
-                    val status = value[2].toInt() and 0xFF
-                    if (status == 0) {
-                        _measureResult.value = when (type) {
-                            1 -> "Heart Rate: ${value[3].toInt() and 0xFF} bpm"
-                            2 -> "Blood Pressure: ${value[4].toInt() and 0xFF}/${value[5].toInt() and 0xFF} mmHg"
-                            3 -> "SpO2: ${value[3].toInt() and 0xFF}%"
-                            else -> _measureResult.value
-                        }
-                    } else {
-                        _measureResult.value = "Measuring / Wear watch snugly (status=$status)"
+                    val yy = CyProtocol.fromBcd(value[1])
+                    val mm = CyProtocol.fromBcd(value[2])
+                    val dd = CyProtocol.fromBcd(value[3])
+                    if (yy > 0 && mm in 1..12 && dd in 1..31) {
+                        val dateStr = "%04d-%02d-%02d".format(yy + 2000, mm, dd)
+                        val sH = CyProtocol.fromBcd(value[4]); val sM = CyProtocol.fromBcd(value[5])
+                        val eH = CyProtocol.fromBcd(value[6]); val eM = CyProtocol.fromBcd(value[7])
+                        val deep = u16BE(value, 8); val light = u16BE(value, 10); val awake = u16BE(value, 12)
+                        db.saveSleep(dateStr, deep, light, awake, "%02d:%02d".format(sH, sM), "%02d:%02d".format(eH, eM))
+                        refreshDbFlows()
                     }
+                    if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TOTAL_SLEEP) advanceHealthQueue()
                 }
+                CyProtocol.CMD_TIMING_HR -> handleTimingHr(value)
+                CyProtocol.CMD_TIMING_DATA -> handleTimingData(value)
                 CyProtocol.CMD_CLOCK_GET -> if (value.size >= 12) {
                     val slot = value[1].toInt() and 0xFF
                     if (slot in 0..4) {

@@ -5,7 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 object CyProtocol {
@@ -32,8 +35,11 @@ object CyProtocol {
     const val CMD_NOT_REMIND = 6
     const val CMD_TOTAL_SPORT = 10
     const val CMD_AUTH_BIND = 16
+    const val CMD_TIMING_HR = 21
+    const val CMD_TIMING_HR_SWITCH = 22
     const val CMD_WEATHER_SWITCH = 25
     const val CMD_WEATHER_DATA = 26
+    const val CMD_TIMING_DATA = 27
     const val CMD_CLOCK_SET = 35
     const val CMD_CLOCK_GET = 36
     const val CMD_FIND_DEVICE = 80
@@ -42,8 +48,6 @@ object CyProtocol {
     const val CMD_CUSTOM_DIAL = 102
     const val CMD_GET_ALL_DIAL = 103
     const val CMD_SET_CURRENT_DIAL = 104
-    const val CMD_START_MEASURE = 105
-    const val CMD_STOP_MEASURE = 106
     const val CMD_DEVICE_FUNCTION = 108
     const val CMD_NOTIFY_MSG = 114
 
@@ -110,6 +114,15 @@ object CyProtocol {
         return ((v ushr 4) * 10) + (v and 0x0F)
     }
 
+    fun midnightSecForDayBefore(dayBefore: Int): Long {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = fmt.parse(fmt.format(Date())) ?: Date()
+        val cal = Calendar.getInstance()
+        cal.time = today
+        cal.add(Calendar.DAY_OF_MONTH, -dayBefore)
+        return cal.timeInMillis / 1000L
+    }
+
     fun packDateTimeNow(): ByteArray {
         val cal = Calendar.getInstance()
         return packCommand(
@@ -133,14 +146,38 @@ object CyProtocol {
     fun packFindDevice(): ByteArray = packCommand(CMD_FIND_DEVICE, null, byteArrayOf(85, -86))
     fun packGetTotalSport(dayBefore: Int = 0): ByteArray = packCommand(CMD_TOTAL_SPORT, null, byteArrayOf(dayBefore.toByte()))
     fun packGetTotalSleep(dayBefore: Int = 0): ByteArray = packCommand(CMD_TOTAL_SLEEP, null, byteArrayOf(dayBefore.toByte()))
-    fun packStartMeasure(type: Int): ByteArray = packCommand(CMD_START_MEASURE, null, byteArrayOf(type.toByte()))
-    fun packStopMeasure(type: Int): ByteArray = packCommand(CMD_STOP_MEASURE, null, byteArrayOf(type.toByte()))
     fun packGetBrightScreen(): ByteArray = packCommand(CMD_BRIGHT_SCREEN, OPS_READ)
     fun packSetBrightScreen(enable: Boolean): ByteArray =
         packCommand(CMD_BRIGHT_SCREEN, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, 0))
-    fun packDisableDnd(): ByteArray =
-        packCommand(CMD_NOT_REMIND, OPS_WRITE, byteArrayOf(2, 22, 0, 8, 0))
+    fun packDisableDnd(): ByteArray = packCommand(CMD_NOT_REMIND, OPS_WRITE, byteArrayOf(2, 22, 0, 8, 0))
     fun packGetClock(slot: Int): ByteArray = packCommand(CMD_CLOCK_GET, null, byteArrayOf(slot.toByte()))
+
+    fun packTimingHr(dayBefore: Int): ByteArray {
+        val ts = midnightSecForDayBefore(dayBefore)
+        return packCommand(
+            CMD_TIMING_HR, null,
+            byteArrayOf(
+                (ts and 0xFF).toByte(),
+                ((ts shr 8) and 0xFF).toByte(),
+                ((ts shr 16) and 0xFF).toByte(),
+                ((ts shr 24) and 0xFF).toByte()
+            )
+        )
+    }
+
+    fun packTimingData(type: Int, dayBefore: Int): ByteArray {
+        val ts = midnightSecForDayBefore(dayBefore)
+        return packCommand(
+            CMD_TIMING_DATA, null,
+            byteArrayOf(
+                type.toByte(),
+                (ts and 0xFF).toByte(),
+                ((ts shr 8) and 0xFF).toByte(),
+                ((ts shr 16) and 0xFF).toByte(),
+                ((ts shr 24) and 0xFF).toByte()
+            )
+        )
+    }
 
     fun packSetClock(alarm: AlarmItem): ByteArray {
         val payload = ByteArray(11)
@@ -288,7 +325,7 @@ object CyProtocol {
         for (c in 0 until 65536) if (counts[c] > 0) uniqueList[uIdx++] = c
         if (uniqueList.size <= 3950) {
             val remap = IntArray(65536) { it }
-            return uniqueList to remap
+            return uniqueList.sortedDescending().toIntArray() to remap
         }
         val buckets = mutableListOf(uniqueList)
         while (buckets.size < 2048) {
@@ -338,7 +375,7 @@ object CyProtocol {
             outPaletteSet.add(rep)
             for (c in bucket) remap[c] = rep
         }
-        return outPaletteSet.toIntArray().sortedArray() to remap
+        return outPaletteSet.toIntArray().sortedDescending().toIntArray() to remap
     }
 
     fun centerCropBitmap(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
@@ -374,15 +411,10 @@ object CyProtocol {
         val colorToIdx = HashMap<Int, Int>(colorCount * 2)
         for (i in palette.indices) colorToIdx[palette[i]] = i + 1
 
-        // Apply subtle Floyd-Steinberg error diffusion if quantized
         val indices = IntArray(totalPixels)
-        if (colorToIdx.size < 3950 && counts.count { it > 0 } > 3950) {
-            val rErr = IntArray(width + 2)
-            val gErr = IntArray(width + 2)
-            val bErr = IntArray(width + 2)
-            val rNext = IntArray(width + 2)
-            val gNext = IntArray(width + 2)
-            val bNext = IntArray(width + 2)
+        if (counts.count { it > 0 } > 3950) {
+            val rErr = IntArray(width + 2); val gErr = IntArray(width + 2); val bErr = IntArray(width + 2)
+            val rNext = IntArray(width + 2); val gNext = IntArray(width + 2); val bNext = IntArray(width + 2)
             for (y in 0 until height) {
                 rNext.fill(0); gNext.fill(0); bNext.fill(0)
                 for (x in 0 until width) {
@@ -397,9 +429,7 @@ object CyProtocol {
                     val mr = ((mapped ushr 11) and 0x1F) * 255 / 31
                     val mg = ((mapped ushr 5) and 0x3F) * 255 / 63
                     val mb = (mapped and 0x1F) * 255 / 31
-                    val er = (r - mr) / 2
-                    val eg = (g - mg) / 2
-                    val eb = (b - mb) / 2
+                    val er = (r - mr) / 2; val eg = (g - mg) / 2; val eb = (b - mb) / 2
                     rErr[x + 2] += (er * 7) / 16; gErr[x + 2] += (eg * 7) / 16; bErr[x + 2] += (eb * 7) / 16
                     rNext[x] += (er * 3) / 16; gNext[x] += (eg * 3) / 16; bNext[x] += (eb * 3) / 16
                     rNext[x + 1] += (er * 5) / 16; gNext[x + 1] += (eg * 5) / 16; bNext[x + 1] += (eb * 5) / 16
@@ -421,21 +451,16 @@ object CyProtocol {
         val ab2 = ByteArrayOutputStream(totalPixels / 2 + 8192)
         fun writeU16(v: Int) { ab2.write(v and 0xFF); ab2.write((v ushr 8) and 0xFF) }
 
+        // Exact 12-byte AB2 header verified from libpic_process.so t.bin:
+        // opaque_color_cnt FIRST (2 bytes each RGB565), alpha_color_cnt SECOND (0)
         writeU16((width and 0xFFF) or ((height and 0xF) shl 12))
         writeU16((height ushr 4) and 0xFF)
         writeU16(0)
         writeU16(0x1500)
-        writeU16(0)
         writeU16(colorCount)
+        writeU16(0)
 
-        var palBuf = 0; var palPos = 0
-        fun writePalBits(value: Int, count: Int) {
-            palBuf = palBuf or ((value and ((1 shl count) - 1)) shl palPos)
-            palPos += count
-            while (palPos >= 16) { writeU16(palBuf and 0xFFFF); palBuf = palBuf ushr 16; palPos -= 16 }
-        }
-        for (c in palette) { writePalBits(c, 16); writePalBits(0, 8) }
-        if (palPos > 0) writeU16(palBuf and 0xFFFF)
+        for (c in palette) writeU16(c)
 
         var bitBuf = 0; var bitPos = 0
         fun writeBits(value: Int, count: Int) {
