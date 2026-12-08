@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -18,9 +20,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,9 +47,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -70,7 +75,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Calendar
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -443,6 +448,7 @@ fun HealthTab(ble: WatchBleManager) {
     val isConnected by ble.isConnected.collectAsState()
     val health by ble.healthStats.collectAsState()
     val sleep by ble.sleepStats.collectAsState()
+    val timingHrEnabled by ble.timingHrEnabled.collectAsState()
     val syncStatus by ble.healthSyncStatus.collectAsState()
     val history by ble.history30Days.collectAsState()
     val selectedDate by ble.selectedDate.collectAsState()
@@ -486,6 +492,21 @@ fun HealthTab(ble: WatchBleManager) {
                     Text("Steps: ${health.steps}  •  ${"%.2f".format(health.distanceMeters / 1000f)} km  •  ${"%.1f".format(health.caloriesRaw / 1000f)} kcal", fontWeight = FontWeight.SemiBold, color = Color(0xFF4FC3F7))
                     val totalSlp = sleep.deepMin + sleep.lightMin + sleep.awakeMin
                     Text("Sleep: ${totalSlp / 60}h ${totalSlp % 60}m (Deep ${sleep.deepMin}m, Light ${sleep.lightMin}m)", color = Color(0xFF81C784), fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("24h Auto Heart Rate", fontSize = 14.sp)
+                            Text("Records HR every 5 min for graphs", fontSize = 11.sp, color = Color.Gray)
+                        }
+                        Switch(
+                            enabled = isConnected,
+                            checked = timingHrEnabled ?: false,
+                            onCheckedChange = { ble.setTimingHrSwitch(it) }
+                        )
+                    }
                     if (syncStatus.isNotEmpty()) Text(syncStatus, fontSize = 12.sp, color = Color.Gray)
                 }
             }
@@ -537,11 +558,7 @@ fun HealthTab(ble: WatchBleManager) {
                             val stepX = size.width / n.coerceAtLeast(1)
                             chartRecords.forEachIndexed { idx, rec ->
                                 val h = (rec.steps.toFloat() / maxSteps) * (size.height - 8f)
-                                drawRect(
-                                    color = Color(0xFF4FC3F7),
-                                    topLeft = Offset(idx * stepX + (stepX - barW) / 2f, size.height - h),
-                                    size = Size(barW, h.coerceAtLeast(2f))
-                                )
+                                drawRect(Color(0xFF4FC3F7), Offset(idx * stepX + (stepX - barW) / 2f, size.height - h), Size(barW, h.coerceAtLeast(2f)))
                             }
                         }
                     }
@@ -583,7 +600,7 @@ fun HealthTab(ble: WatchBleManager) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Heart Rate — $selectedDate", style = MaterialTheme.typography.titleSmall)
                     if (hrPoints.isEmpty()) {
-                        Text("No HR readings stored for $selectedDate (tap a date below or sync).", fontSize = 12.sp, color = Color.Gray)
+                        Text("No HR readings stored for $selectedDate (enable 24h Auto HR or sync).", fontSize = 12.sp, color = Color.Gray)
                     } else {
                         val minHr = hrPoints.minOf { it.hr }
                         val maxHr = hrPoints.maxOf { it.hr }
@@ -642,9 +659,7 @@ fun HealthTab(ble: WatchBleManager) {
                 val isSel = rec.date == selectedDate
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { ble.selectHistoryDate(rec.date) },
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSel) Color(0xFF223042) else MaterialTheme.colorScheme.surface
-                    )
+                    colors = CardDefaults.cardColors(containerColor = if (isSel) Color(0xFF223042) else MaterialTheme.colorScheme.surface)
                 ) {
                     Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(rec.date, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal)
@@ -660,24 +675,67 @@ fun HealthTab(ble: WatchBleManager) {
 fun DialsTab(ble: WatchBleManager) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("boltsync_prefs", Context.MODE_PRIVATE) }
+
     val progress by ble.pushProgress.collectAsState()
     val pushStatus by ble.pushStatus.collectAsState()
     val detectedRes by ble.detectedResolution.collectAsState()
     val dialList by ble.dialList.collectAsState()
     val currentDial by ble.currentDial.collectAsState()
+    val health by ble.healthStats.collectAsState()
+    val battery by ble.battery.collectAsState()
 
     var resolution by remember(detectedRes) { mutableIntStateOf(detectedRes) }
-    var theme by remember { mutableIntStateOf(0) }
-    var colorIdx by remember { mutableIntStateOf(0) }
-    var timePos by remember { mutableIntStateOf(0) }
-    var topMod by remember { mutableIntStateOf(1) }
-    var bottomMod by remember { mutableIntStateOf(2) }
+    var theme by remember { mutableIntStateOf(prefs.getInt("dial_theme", 0)) }
+    var colorIdx by remember { mutableIntStateOf(prefs.getInt("dial_color", 0)) }
+    var timePos by remember { mutableIntStateOf(prefs.getInt("dial_pos", 0)) }
+    var topMod by remember { mutableIntStateOf(prefs.getInt("dial_top", 1)) }
+    var bottomMod by remember { mutableIntStateOf(prefs.getInt("dial_bottom", 2)) }
+
+    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
+    var panX by remember { mutableFloatStateOf(prefs.getFloat("dial_panX", 0f)) }
+    var panY by remember { mutableFloatStateOf(prefs.getFloat("dial_panY", 0f)) }
+    var boxSizePx by remember { mutableFloatStateOf(400f) }
+
     var localMsg by remember { mutableStateOf("") }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var customBinName by remember { mutableStateOf("Clock800D0999") }
 
     val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
     val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
+    val previewColors = listOf(
+        Color.White, Color(0xFF111111), Color(0xFF4FC3F7),
+        Color(0xFFFFB74D), Color(0xFF81C784), Color(0xFFF06292), Color(0xFFFFEE58)
+    )
+
+    val savedPhotoFile = remember { File(context.filesDir, "last_dial_source.jpg") }
+    LaunchedEffect(Unit) {
+        if (sourceBitmap == null && savedPhotoFile.exists()) {
+            withContext(Dispatchers.IO) {
+                BitmapFactory.decodeFile(savedPhotoFile.absolutePath)
+            }?.let { sourceBitmap = it }
+        }
+    }
+
+    fun saveModulePrefs() {
+        prefs.edit()
+            .putInt("dial_theme", theme)
+            .putInt("dial_color", colorIdx)
+            .putInt("dial_pos", timePos)
+            .putInt("dial_top", topMod)
+            .putInt("dial_bottom", bottomMod)
+            .putFloat("dial_zoom", zoom)
+            .putFloat("dial_panX", panX)
+            .putFloat("dial_panY", panY)
+            .apply()
+    }
+
+    fun clampPan(bmp: Bitmap, z: Float, px: Float, py: Float): Pair<Float, Float> {
+        val base = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * z
+        val maxX = ((bmp.width * base) - resolution).coerceAtLeast(0f) / 2f
+        val maxY = ((bmp.height * base) - resolution).coerceAtLeast(0f) / 2f
+        return px.coerceIn(-maxX, maxX) to py.coerceIn(-maxY, maxY)
+    }
 
     fun getFileName(uri: Uri): String {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -690,23 +748,36 @@ fun DialsTab(ble: WatchBleManager) {
     fun buildCustomPacket(changeBg: Boolean): ByteArray =
         CyProtocol.packCustomDialConfig(changeBg = changeBg, useDefaultBg = false, theme = theme, color = colorIdx, timePosition = timePos, timeTop = topMod, timeBottom = bottomMod)
 
+    fun modPreviewText(mod: Int): String = when (mod) {
+        1 -> "DEC 08"
+        2 -> "${health.steps.takeIf { it > 0 } ?: 7906}"
+        3 -> "${(health.caloriesRaw / 1000).takeIf { it > 0 } ?: 240} kcal"
+        4 -> "76 bpm"
+        5 -> "${battery ?: 85}%"
+        else -> ""
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            localMsg = "Packing ${resolution}x$resolution ABM image..."
-            val res = withContext(Dispatchers.IO) {
+            localMsg = "Loading photo into cropper..."
+            val bmp = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
-                    val cropped = CyProtocol.centerCropBitmap(bmp, resolution, resolution)
-                    val bg = CyProtocol.buildAbmBin(bmp, resolution, resolution)
-                    val thumb = CyProtocol.buildAbmBin(bmp, 300, 300)
-                    Triple(cropped, thumb, bg)
+                    BitmapFactory.decodeStream(stream)?.also { decoded ->
+                        FileOutputStream(savedPhotoFile).use { out ->
+                            decoded.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                        }
+                    }
                 }
             }
-            if (res == null) { localMsg = "Failed to decode image"; return@launch }
-            previewBitmap = res.first
-            localMsg = "Uploading thumb (${res.second.size / 1024} KB) + bg (${res.third.size / 1024} KB)..."
-            ble.pushWatchFaceFiles(listOf("user_clock_thumb.bin" to res.second, "user_clock_bg.bin" to res.third), customDialPacket = buildCustomPacket(changeBg = true))
+            if (bmp == null) {
+                localMsg = "Failed to decode image"
+            } else {
+                sourceBitmap = bmp
+                zoom = 1f; panX = 0f; panY = 0f
+                saveModulePrefs()
+                localMsg = "Drag & pinch to crop, pick modules below, then tap Upload!"
+            }
         }
     }
 
@@ -725,18 +796,108 @@ fun DialsTab(ble: WatchBleManager) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Custom Dial Modules & Wallpaper", style = MaterialTheme.typography.titleMedium)
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Custom Watch Face Studio", style = MaterialTheme.typography.titleMedium)
 
-                    previewBitmap?.let { bmp ->
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Watch preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(150.dp).clip(CircleShape).border(2.dp, Color(0xFF4FC3F7), CircleShape)
-                            )
+                    val modColor = previewColors.getOrElse(colorIdx) { Color.White }
+                    val overlayAlign = when (timePos) {
+                        1 -> Alignment.TopCenter
+                        2 -> Alignment.BottomCenter
+                        3 -> Alignment.CenterStart
+                        4 -> Alignment.CenterEnd
+                        else -> Alignment.Center
+                    }
+
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(220.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black)
+                                .border(3.dp, Color(0xFF4FC3F7), CircleShape)
+                                .onSizeChanged { boxSizePx = it.width.toFloat().coerceAtLeast(1f) }
+                                .pointerInput(sourceBitmap, resolution) {
+                                    detectTransformGestures { _, pan, gestureZoom, _ ->
+                                        val bmp = sourceBitmap ?: return@detectTransformGestures
+                                        val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                                        val scaleToRes = resolution.toFloat() / boxSizePx
+                                        val (cx, cy) = clampPan(bmp, newZoom, panX + pan.x * scaleToRes, panY + pan.y * scaleToRes)
+                                        zoom = newZoom; panX = cx; panY = cy
+                                    }
+                                },
+                            contentAlignment = overlayAlign
+                        ) {
+                            sourceBitmap?.let { bmp ->
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawIntoCanvas { canvas ->
+                                        val ratio = size.width / resolution.toFloat()
+                                        val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
+                                        val tx = (resolution - bmp.width * s) / 2f + panX
+                                        val ty = (resolution - bmp.height * s) / 2f + panY
+                                        val m = Matrix().apply { postScale(s * ratio, s * ratio); postTranslate(tx * ratio, ty * ratio) }
+                                        canvas.nativeCanvas.drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                                    }
+                                }
+                            } ?: Text("Tap '1. Pick Photo' below", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
+
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                val tStr = modPreviewText(topMod)
+                                if (tStr.isNotEmpty()) Text(tStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "21:24",
+                                    color = modColor,
+                                    fontSize = when (theme) { 1 -> 34.sp; 2 -> 30.sp; else -> 32.sp },
+                                    fontWeight = if (theme == 3) FontWeight.Light else FontWeight.ExtraBold,
+                                    fontFamily = if (theme == 4) FontFamily.Monospace else FontFamily.Default
+                                )
+                                val bStr = modPreviewText(bottomMod)
+                                if (bStr.isNotEmpty()) Text(bStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
+                    }
+
+                    if (sourceBitmap != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Zoom ${"%.1f".format(zoom)}x", fontSize = 12.sp, color = Color.Gray)
+                            Slider(
+                                value = zoom,
+                                onValueChange = { z ->
+                                    val bmp = sourceBitmap ?: return@Slider
+                                    val (cx, cy) = clampPan(bmp, z, panX, panY)
+                                    zoom = z; panX = cx; panY = cy
+                                },
+                                valueRange = 1f..4f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f }) { Text("Reset") }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { photoPicker.launch("image/*") }) { Text("1. Pick Photo") }
+                        OutlinedButton(
+                            enabled = sourceBitmap != null,
+                            onClick = {
+                                val bmp = sourceBitmap ?: return@OutlinedButton
+                                saveModulePrefs()
+                                scope.launch {
+                                    localMsg = "Cropping & packing ${resolution}x$resolution ABM..."
+                                    val pair = withContext(Dispatchers.IO) {
+                                        val croppedBg = CyProtocol.cropWithTransform(bmp, resolution, resolution, zoom, panX, panY)
+                                        val croppedThumb = Bitmap.createScaledBitmap(croppedBg, 300, 300, true)
+                                        CyProtocol.buildAbmBinFromCropped(croppedThumb) to CyProtocol.buildAbmBinFromCropped(croppedBg)
+                                    }
+                                    localMsg = "Uploading thumb (${pair.first.size / 1024} KB) + bg (${pair.second.size / 1024} KB)..."
+                                    ble.pushWatchFaceFiles(
+                                        listOf("user_clock_thumb.bin" to pair.first, "user_clock_bg.bin" to pair.second),
+                                        customDialPacket = buildCustomPacket(changeBg = true)
+                                    )
+                                }
+                            }
+                        ) { Text("2. Upload Wallpaper") }
                     }
 
                     Text("Resolution", fontSize = 12.sp, color = Color.Gray)
@@ -747,32 +908,31 @@ fun DialsTab(ble: WatchBleManager) {
 
                     Text("Style / Font (Theme)", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (0..4).forEach { i -> FilterChip(selected = theme == i, onClick = { theme = i }, label = { Text("Theme ${i + 1}") }) }
+                        (0..4).forEach { i -> FilterChip(selected = theme == i, onClick = { theme = i; saveModulePrefs() }, label = { Text("Theme ${i + 1}") }) }
                     }
 
                     Text("Text Color", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (0..6).forEach { i -> FilterChip(selected = colorIdx == i, onClick = { colorIdx = i }, label = { Text("Color ${i + 1}") }) }
+                        (0..6).forEach { i -> FilterChip(selected = colorIdx == i, onClick = { colorIdx = i; saveModulePrefs() }, label = { Text("Color ${i + 1}") }) }
                     }
 
                     Text("Time Position", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        posNames.forEachIndexed { i, label -> FilterChip(selected = timePos == i, onClick = { timePos = i }, label = { Text(label) }) }
+                        posNames.forEachIndexed { i, label -> FilterChip(selected = timePos == i, onClick = { timePos = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
                     Text("Top Module", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        modNames.forEachIndexed { i, label -> FilterChip(selected = topMod == i, onClick = { topMod = i }, label = { Text(label) }) }
+                        modNames.forEachIndexed { i, label -> FilterChip(selected = topMod == i, onClick = { topMod = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
                     Text("Bottom Module", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        modNames.forEachIndexed { i, label -> FilterChip(selected = bottomMod == i, onClick = { bottomMod = i }, label = { Text(label) }) }
+                        modNames.forEachIndexed { i, label -> FilterChip(selected = bottomMod == i, onClick = { bottomMod = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { photoPicker.launch("image/*") }) { Text("Pick Photo & Upload") }
-                        OutlinedButton(onClick = { ble.sendNormal(buildCustomPacket(changeBg = false)) }) { Text("Apply Modules") }
+                    OutlinedButton(onClick = { saveModulePrefs(); ble.sendNormal(buildCustomPacket(changeBg = false)) }) {
+                        Text("Apply Modules Only (No Re-Upload)")
                     }
                 }
             }

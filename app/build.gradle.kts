@@ -14,8 +14,8 @@ android {
         applicationId = "com.boltsync.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9 + buildRun
-        versionName = "2.8"
+        versionCode = 10 + buildRun
+        versionName = "2.9"
         buildConfigField("int", "BUILD_RUN", buildRun.toString())
     }
 

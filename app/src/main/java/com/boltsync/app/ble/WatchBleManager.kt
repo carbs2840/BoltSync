@@ -121,6 +121,9 @@ class WatchBleManager private constructor(private val context: Context) {
     private val _healthSyncStatus = MutableStateFlow("")
     val healthSyncStatus: StateFlow<String> = _healthSyncStatus
 
+    private val _timingHrEnabled = MutableStateFlow<Boolean?>(null)
+    val timingHrEnabled: StateFlow<Boolean?> = _timingHrEnabled
+
     private val _raiseToWake = MutableStateFlow<Boolean?>(null)
     val raiseToWake: StateFlow<Boolean?> = _raiseToWake
 
@@ -487,6 +490,7 @@ class WatchBleManager private constructor(private val context: Context) {
         sendNormal(CyProtocol.packGetBattery())
         sendNormal(CyProtocol.packGetFunction())
         sendNormal(CyProtocol.packGetBrightScreen())
+        sendNormal(CyProtocol.packGetTimingHrSwitch())
         (0..4).forEach { sendNormal(CyProtocol.packGetClock(it)) }
         sendNormal(CyProtocol.packGetAllDials())
         syncHealthDays(days = 2)
@@ -524,6 +528,11 @@ class WatchBleManager private constructor(private val context: Context) {
     fun setRaiseToWake(enable: Boolean) {
         _raiseToWake.value = enable
         sendNormal(CyProtocol.packSetBrightScreen(enable))
+    }
+
+    fun setTimingHrSwitch(enable: Boolean) {
+        _timingHrEnabled.value = enable
+        sendNormal(CyProtocol.packSetTimingHrSwitch(enable))
     }
 
     fun disableWatchDnd() {
@@ -642,12 +651,13 @@ class WatchBleManager private constructor(private val context: Context) {
         ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
     private fun handleTimingHr(pkt: ByteArray) {
-        if (pkt.size < 15) return
+        if (pkt.size < 3) return
         val sub = pkt[1].toInt() and 0xFF
         if (sub == 255) {
             if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_HR) advanceHealthQueue()
             return
         }
+        if (pkt.size < 15) return
         if (sub == 0) {
             hrTotalPackets = pkt[2].toInt() and 0xFF
             hrPackets.clear()
@@ -694,13 +704,14 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     private fun handleTimingData(pkt: ByteArray) {
-        if (pkt.size < 19) return
+        if (pkt.size < 4) return
         val type = pkt[1].toInt() and 0xFF
         val sub = pkt[2].toInt() and 0xFF
         if (sub == 255) {
             if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_DATA) advanceHealthQueue()
             return
         }
+        if (pkt.size < 19) return
         if (sub == 0) {
             timingTotalPackets = pkt[3].toInt() and 0xFF
             timingPackets.clear()
@@ -709,7 +720,7 @@ class WatchBleManager private constructor(private val context: Context) {
         if (timingTotalPackets >= 3 && timingPackets.size >= timingTotalPackets) {
             val dataPkts = timingPackets.drop(1)
             timingPackets.clear()
-            if (type == 1 && dataPkts.size >= 2) { // SpO2 (BO)
+            if (type == 1 && dataPkts.size >= 2) {
                 val p0 = dataPkts[0]
                 val tsMs = u32LE(p0, 3) * 1000L
                 if (tsMs > 0L) {
@@ -754,25 +765,23 @@ class WatchBleManager private constructor(private val context: Context) {
                 log("RX <- $hex")
             }
             when (cmd) {
-                CyProtocol.CMD_BATTERY -> if (value.size >= 2) {
-                    _battery.value = value[1].toInt() and 0xFF
-                }
+                CyProtocol.CMD_BATTERY -> if (value.size >= 2) _battery.value = value[1].toInt() and 0xFF
                 CyProtocol.CMD_BRIGHT_SCREEN -> if (value.size >= 3 && (value[1].toInt() and 0xFF) == 1) {
                     _raiseToWake.value = (value[2].toInt() and 0xFF) == 1
+                }
+                CyProtocol.CMD_TIMING_HR_SWITCH -> if (value.size >= 3 && (value[1].toInt() and 0xFF) == 1) {
+                    _timingHrEnabled.value = (value[2].toInt() and 0xFF) == 1
                 }
                 CyProtocol.CMD_TOTAL_SPORT -> if (value.size >= 14) {
                     val sub = value[1].toInt() and 0xFF
                     if (sub == 0) {
                         sportPkt0 = value.copyOf()
-                        val yy = CyProtocol.fromBcd(value[3])
-                        val mm = CyProtocol.fromBcd(value[4])
-                        val dd = CyProtocol.fromBcd(value[5])
+                        val yy = CyProtocol.fromBcd(value[3]); val mm = CyProtocol.fromBcd(value[4]); val dd = CyProtocol.fromBcd(value[5])
                         sportCurrentDate = "%04d-%02d-%02d".format(yy + 2000, mm, dd)
                     } else if (sub == 1) {
                         val p0 = sportPkt0
                         val dist = if (p0 != null && p0.size >= 9) u24BE(p0, 6) else 0
-                        val steps = u24BE(value, 8)
-                        val calRaw = u24BE(value, 11)
+                        val steps = u24BE(value, 8); val calRaw = u24BE(value, 11)
                         if (sportCurrentDate.isNotEmpty()) {
                             db.saveSport(sportCurrentDate, steps, dist, calRaw)
                             refreshDbFlows()
@@ -784,9 +793,7 @@ class WatchBleManager private constructor(private val context: Context) {
                     }
                 }
                 CyProtocol.CMD_TOTAL_SLEEP -> if (value.size >= 14) {
-                    val yy = CyProtocol.fromBcd(value[1])
-                    val mm = CyProtocol.fromBcd(value[2])
-                    val dd = CyProtocol.fromBcd(value[3])
+                    val yy = CyProtocol.fromBcd(value[1]); val mm = CyProtocol.fromBcd(value[2]); val dd = CyProtocol.fromBcd(value[3])
                     if (yy > 0 && mm in 1..12 && dd in 1..31) {
                         val dateStr = "%04d-%02d-%02d".format(yy + 2000, mm, dd)
                         val sH = CyProtocol.fromBcd(value[4]); val sM = CyProtocol.fromBcd(value[5])
@@ -803,15 +810,11 @@ class WatchBleManager private constructor(private val context: Context) {
                     val slot = value[1].toInt() and 0xFF
                     if (slot in 0..4) {
                         val item = CyProtocol.AlarmItem(
-                            slot = slot,
-                            enabled = (value[2].toInt() and 0xFF) >= 1,
-                            hour = CyProtocol.fromBcd(value[3]),
-                            minute = CyProtocol.fromBcd(value[4]),
+                            slot = slot, enabled = (value[2].toInt() and 0xFF) >= 1,
+                            hour = CyProtocol.fromBcd(value[3]), minute = CyProtocol.fromBcd(value[4]),
                             days = BooleanArray(7) { i -> (value[5 + i].toInt() and 0xFF) == 1 }
                         )
-                        val list = _alarms.value.toMutableList()
-                        list[slot] = item
-                        _alarms.value = list
+                        val list = _alarms.value.toMutableList(); list[slot] = item; _alarms.value = list
                     }
                 }
                 CyProtocol.CMD_FIND_PHONE -> {
@@ -846,8 +849,7 @@ class WatchBleManager private constructor(private val context: Context) {
                             ids.add(CyProtocol.bytesToHex(CyProtocol.hexToBytes(sub).reversedArray()))
                         }
                         if (ids.isNotEmpty()) {
-                            _currentDial.value = ids[0]
-                            _dialList.value = ids.drop(1)
+                            _currentDial.value = ids[0]; _dialList.value = ids.drop(1)
                             log("Dials loaded: current=${ids[0]}, total=${ids.size - 1}")
                         }
                     }
@@ -861,31 +863,14 @@ class WatchBleManager private constructor(private val context: Context) {
                 when (ops) {
                     49 -> if (waitingForInitAck) {
                         waitingForInitAck = false
-                        if (err == 0) {
-                            log("Watch accepted init -> streaming chunks...")
-                            sendNextDialChunk()
-                        } else {
-                            resetDialPushState()
-                            _pushStatus.value = "Rejected by watch (err=$err)"
-                            _pushProgress.value = null
-                        }
+                        if (err == 0) { log("Watch accepted init -> streaming chunks..."); sendNextDialChunk() }
+                        else { resetDialPushState(); _pushStatus.value = "Rejected by watch (err=$err)"; _pushProgress.value = null }
                     }
-                    50 -> if (err != 0) {
-                        resetDialPushState()
-                        _pushStatus.value = "Chunk error ($err)"
-                        _pushProgress.value = null
-                    }
+                    50 -> if (err != 0) { resetDialPushState(); _pushStatus.value = "Chunk error ($err)"; _pushProgress.value = null }
                     51 -> if (waitingForVerify) {
                         waitingForVerify = false
-                        if (err == 0) {
-                            log("File ${pushFileIndex + 1} verified!")
-                            pushFileIndex++
-                            mainHandler.postDelayed({ startCurrentFilePush() }, 150L)
-                        } else {
-                            resetDialPushState()
-                            _pushStatus.value = "Verify error ($err)"
-                            _pushProgress.value = null
-                        }
+                        if (err == 0) { log("File ${pushFileIndex + 1} verified!"); pushFileIndex++; mainHandler.postDelayed({ startCurrentFilePush() }, 150L) }
+                        else { resetDialPushState(); _pushStatus.value = "Verify error ($err)"; _pushProgress.value = null }
                     }
                 }
             }
