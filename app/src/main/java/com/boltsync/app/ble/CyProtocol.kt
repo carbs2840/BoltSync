@@ -304,13 +304,14 @@ object CyProtocol {
     }
 
     fun cropWithTransform(src: Bitmap, dstW: Int, dstH: Int, zoom: Float = 1f, panX: Float = 0f, panY: Float = 0f): Bitmap {
-        val baseScale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height) * zoom.coerceAtLeast(1f)
-        val maxPanX = ((src.width * baseScale) - dstW).coerceAtLeast(0f) / 2f
-        val maxPanY = ((src.height * baseScale) - dstH).coerceAtLeast(0f) / 2f
+        val baseScale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height) * zoom.coerceAtLeast(0.5f)
+        val maxPanX = maxOf(dstW * 0.45f, ((src.width * baseScale) - dstW) / 2f)
+        val maxPanY = maxOf(dstH * 0.45f, ((src.height * baseScale) - dstH) / 2f)
         val cx = panX.coerceIn(-maxPanX, maxPanX)
         val cy = panY.coerceIn(-maxPanY, maxPanY)
         val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        canvas.drawColor(android.graphics.Color.BLACK)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         val m = Matrix().apply {
             postScale(baseScale, baseScale)

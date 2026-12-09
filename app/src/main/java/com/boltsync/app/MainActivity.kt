@@ -763,10 +763,12 @@ fun DialsTab(ble: WatchBleManager) {
             .apply()
     }
 
+    var showCropDialog by remember { mutableStateOf(false) }
+
     fun clampPan(bmp: Bitmap, z: Float, px: Float, py: Float): Pair<Float, Float> {
-        val base = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * z
-        val maxX = ((bmp.width * base) - resolution).coerceAtLeast(0f) / 2f
-        val maxY = ((bmp.height * base) - resolution).coerceAtLeast(0f) / 2f
+        val base = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * z.coerceAtLeast(0.5f)
+        val maxX = maxOf(resolution * 0.45f, ((bmp.width * base) - resolution) / 2f)
+        val maxY = maxOf(resolution * 0.45f, ((bmp.height * base) - resolution) / 2f)
         return px.coerceIn(-maxX, maxX) to py.coerceIn(-maxY, maxY)
     }
 
@@ -848,16 +850,7 @@ fun DialsTab(ble: WatchBleManager) {
                                 .clip(CircleShape)
                                 .background(Color.Black)
                                 .border(3.dp, Color(0xFF4FC3F7), CircleShape)
-                                .onSizeChanged { boxSizePx = it.width.toFloat().coerceAtLeast(1f) }
-                                .pointerInput(sourceBitmap, resolution) {
-                                    detectTransformGestures { _, pan, gestureZoom, _ ->
-                                        val bmp = sourceBitmap ?: return@detectTransformGestures
-                                        val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
-                                        val scaleToRes = resolution.toFloat() / boxSizePx
-                                        val (cx, cy) = clampPan(bmp, newZoom, panX + pan.x * scaleToRes, panY + pan.y * scaleToRes)
-                                        zoom = newZoom; panX = cx; panY = cy
-                                    }
-                                },
+                                .clickable(enabled = sourceBitmap != null) { showCropDialog = true },
                             contentAlignment = overlayAlign
                         ) {
                             sourceBitmap?.let { bmp ->
@@ -894,18 +887,8 @@ fun DialsTab(ble: WatchBleManager) {
 
                     if (sourceBitmap != null) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Zoom ${"%.1f".format(zoom)}x", fontSize = 12.sp, color = Color.Gray)
-                            Slider(
-                                value = zoom,
-                                onValueChange = { z ->
-                                    val bmp = sourceBitmap ?: return@Slider
-                                    val (cx, cy) = clampPan(bmp, z, panX, panY)
-                                    zoom = z; panX = cx; panY = cy
-                                },
-                                valueRange = 1f..4f,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f }) { Text("Reset") }
+                            OutlinedButton(onClick = { showCropDialog = true }) { Text("Adjust Crop (Pan & Zoom)") }
+                            TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f; saveModulePrefs() }) { Text("Reset") }
                         }
                     }
 
@@ -1005,6 +988,64 @@ fun DialsTab(ble: WatchBleManager) {
                 }
             }
         }
+    }
+
+
+    if (showCropDialog && sourceBitmap != null) {
+        val bmp = sourceBitmap!!
+        AlertDialog(
+            onDismissRequest = { saveModulePrefs(); showCropDialog = false },
+            title = { Text("Drag to Pan • Pinch or Slide to Zoom") },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(250.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black)
+                            .border(3.dp, Color(0xFF4FC3F7), CircleShape)
+                            .onSizeChanged { boxSizePx = it.width.toFloat().coerceAtLeast(1f) }
+                            .pointerInput(bmp, resolution) {
+                                detectTransformGestures { _, pan, gestureZoom, _ ->
+                                    val newZoom = (zoom * gestureZoom).coerceIn(0.5f, 4f)
+                                    val scaleToRes = resolution.toFloat() / boxSizePx
+                                    val (cx, cy) = clampPan(bmp, newZoom, panX + pan.x * scaleToRes, panY + pan.y * scaleToRes)
+                                    zoom = newZoom; panX = cx; panY = cy
+                                }
+                            }
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawIntoCanvas { canvas ->
+                                val ratio = size.width / resolution.toFloat()
+                                val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
+                                val tx = (resolution - bmp.width * s) / 2f + panX
+                                val ty = (resolution - bmp.height * s) / 2f + panY
+                                val m = Matrix().apply { postScale(s * ratio, s * ratio); postTranslate(tx * ratio, ty * ratio) }
+                                canvas.nativeCanvas.drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${"%.1f".format(zoom)}x", fontSize = 12.sp, color = Color.Gray)
+                        Slider(
+                            value = zoom,
+                            onValueChange = { z ->
+                                val (cx, cy) = clampPan(bmp, z, panX, panY)
+                                zoom = z; panX = cx; panY = cy
+                            },
+                            valueRange = 0.5f..4f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { saveModulePrefs(); showCropDialog = false }) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f }) { Text("Reset") }
+            }
+        )
     }
 }
 
