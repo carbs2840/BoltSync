@@ -40,6 +40,7 @@ object CyProtocol {
     const val CMD_WEATHER_SWITCH = 25
     const val CMD_WEATHER_DATA = 26
     const val CMD_TIMING_DATA = 27
+    const val CMD_MEASURE_HISTORY = 34
     const val CMD_CLOCK_SET = 35
     const val CMD_CLOCK_GET = 36
     const val CMD_FIND_DEVICE = 80
@@ -144,6 +145,7 @@ object CyProtocol {
     fun packGetTimingHrSwitch(): ByteArray = packCommand(CMD_TIMING_HR_SWITCH, OPS_READ)
     fun packSetTimingHrSwitch(enable: Boolean): ByteArray = packCommand(CMD_TIMING_HR_SWITCH, OPS_WRITE, byteArrayOf(if (enable) 1 else 2, 5))
     fun packDisableDnd(): ByteArray = packCommand(CMD_NOT_REMIND, OPS_WRITE, byteArrayOf(2, 22, 0, 8, 0))
+    fun packGetMeasureHistory(type: Int): ByteArray = packCommand(CMD_MEASURE_HISTORY, null, byteArrayOf(type.toByte()))
     fun packGetClock(slot: Int): ByteArray = packCommand(CMD_CLOCK_GET, null, byteArrayOf(slot.toByte()))
 
     fun packTimingHr(dayBefore: Int): ByteArray {

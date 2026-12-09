@@ -454,6 +454,7 @@ fun HealthTab(ble: WatchBleManager) {
     val selectedDate by ble.selectedDate.collectAsState()
     val hrPoints by ble.selectedHr.collectAsState()
     val spo2Points by ble.selectedSpo2.collectAsState()
+    val bpPoints by ble.selectedBp.collectAsState()
 
     var rangeDays by remember { mutableIntStateOf(7) }
     var hcStatus by remember { mutableStateOf("Checking Health Connect...") }
@@ -501,11 +502,7 @@ fun HealthTab(ble: WatchBleManager) {
                             Text("24h Auto Heart Rate", fontSize = 14.sp)
                             Text("Records HR every 5 min for graphs", fontSize = 11.sp, color = Color.Gray)
                         }
-                        Switch(
-                            enabled = isConnected,
-                            checked = timingHrEnabled ?: false,
-                            onCheckedChange = { ble.setTimingHrSwitch(it) }
-                        )
+                        Switch(enabled = isConnected, checked = timingHrEnabled ?: false, onCheckedChange = { ble.setTimingHrSwitch(it) })
                     }
                     if (syncStatus.isNotEmpty()) Text(syncStatus, fontSize = 12.sp, color = Color.Gray)
                 }
@@ -519,9 +516,7 @@ fun HealthTab(ble: WatchBleManager) {
                     Text(hcStatus, fontSize = 12.sp, color = if (hcPermGranted) Color(0xFF81C784) else Color(0xFFFFB74D))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (hcAvailable && !hcPermGranted) {
-                            Button(onClick = { hcLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS) }) {
-                                Text("Grant Permissions")
-                            }
+                            Button(onClick = { hcLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS) }) { Text("Grant Permissions") }
                         } else if (hcAvailable) {
                             Button(onClick = {
                                 scope.launch {
@@ -602,8 +597,7 @@ fun HealthTab(ble: WatchBleManager) {
                     if (hrPoints.isEmpty()) {
                         Text("No HR readings stored for $selectedDate (enable 24h Auto HR or sync).", fontSize = 12.sp, color = Color.Gray)
                     } else {
-                        val minHr = hrPoints.minOf { it.hr }
-                        val maxHr = hrPoints.maxOf { it.hr }
+                        val minHr = hrPoints.minOf { it.hr }; val maxHr = hrPoints.maxOf { it.hr }
                         val avgHr = hrPoints.map { it.hr }.average().toInt()
                         Text("Min $minHr • Avg $avgHr • Max $maxHr bpm (${hrPoints.size} pts)", fontSize = 12.sp, color = Color(0xFFEF5350))
                         Canvas(modifier = Modifier.fillMaxWidth().height(120.dp)) {
@@ -653,8 +647,41 @@ fun HealthTab(ble: WatchBleManager) {
             }
         }
 
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Blood Pressure — $selectedDate", style = MaterialTheme.typography.titleSmall)
+                    if (bpPoints.isEmpty()) {
+                        Text("No BP readings stored for $selectedDate.", fontSize = 12.sp, color = Color.Gray)
+                    } else {
+                        val lastBp = bpPoints.last()
+                        val avgSys = bpPoints.map { it.sys }.average().toInt()
+                        val avgDia = bpPoints.map { it.dia }.average().toInt()
+                        Text("Latest ${lastBp.sys}/${lastBp.dia} • Avg $avgSys/$avgDia mmHg (${bpPoints.size} pts)", fontSize = 12.sp, color = Color(0xFFFFB74D))
+                        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
+                            val minSec = bpPoints.first().tsSec
+                            val spanSec = (bpPoints.last().tsSec - minSec).coerceAtLeast(300L)
+                            val sysPath = Path(); val diaPath = Path()
+                            bpPoints.forEachIndexed { idx, pt ->
+                                val x = ((pt.tsSec - minSec).toFloat() / spanSec) * size.width
+                                val yS = size.height - ((pt.sys - 50f) / 140f).coerceIn(0f, 1f) * (size.height - 10f) - 5f
+                                val yD = size.height - ((pt.dia - 50f) / 140f).coerceIn(0f, 1f) * (size.height - 10f) - 5f
+                                if (idx == 0) { sysPath.moveTo(x, yS); diaPath.moveTo(x, yD) }
+                                else { sysPath.lineTo(x, yS); diaPath.lineTo(x, yD) }
+                                drawCircle(Color(0xFFFFB74D), radius = 3.5f, center = Offset(x, yS))
+                                drawCircle(Color(0xFF4FC3F7), radius = 3.5f, center = Offset(x, yD))
+                            }
+                            drawPath(sysPath, color = Color(0xFFFFB74D), style = Stroke(width = 3f))
+                            drawPath(diaPath, color = Color(0xFF4FC3F7), style = Stroke(width = 3f))
+                        }
+                        Text("Amber = Systolic • Blue = Diastolic", fontSize = 11.sp, color = Color.Gray)
+                    }
+                }
+            }
+        }
+
         if (history.isNotEmpty()) {
-            item { Text("30-Day Stored History (Tap date for HR/SpO2 graphs)", style = MaterialTheme.typography.titleSmall) }
+            item { Text("30-Day Stored History (Tap date for HR/SpO2/BP graphs)", style = MaterialTheme.typography.titleSmall) }
             items(history) { rec ->
                 val isSel = rec.date == selectedDate
                 Card(
@@ -703,9 +730,15 @@ fun DialsTab(ble: WatchBleManager) {
 
     val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
     val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
+    val colorLabels = listOf("White", "Orange", "Black", "Red", "Yellow", "Blue", "Green")
     val previewColors = listOf(
-        Color.White, Color(0xFF111111), Color(0xFF4FC3F7),
-        Color(0xFFFFB74D), Color(0xFF81C784), Color(0xFFF06292), Color(0xFFFFEE58)
+        Color(0xFFFFFFFF),
+        Color(0xFFF87B28),
+        Color(0xFF000000),
+        Color(0xFFF05151),
+        Color(0xFFFCEF1A),
+        Color(0xFF3BB9EE),
+        Color(0xFF6AED50)
     )
 
     val savedPhotoFile = remember { File(context.filesDir, "last_dial_source.jpg") }
@@ -749,7 +782,7 @@ fun DialsTab(ble: WatchBleManager) {
         CyProtocol.packCustomDialConfig(changeBg = changeBg, useDefaultBg = false, theme = theme, color = colorIdx, timePosition = timePos, timeTop = topMod, timeBottom = bottomMod)
 
     fun modPreviewText(mod: Int): String = when (mod) {
-        1 -> "DEC 08"
+        1 -> "DEC 09"
         2 -> "${health.steps.takeIf { it > 0 } ?: 7906}"
         3 -> "${(health.caloriesRaw / 1000).takeIf { it > 0 } ?: 240} kcal"
         4 -> "76 bpm"
@@ -913,7 +946,16 @@ fun DialsTab(ble: WatchBleManager) {
 
                     Text("Text Color", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (0..6).forEach { i -> FilterChip(selected = colorIdx == i, onClick = { colorIdx = i; saveModulePrefs() }, label = { Text("Color ${i + 1}") }) }
+                        colorLabels.forEachIndexed { i, label ->
+                            FilterChip(
+                                selected = colorIdx == i,
+                                onClick = { colorIdx = i; saveModulePrefs() },
+                                leadingIcon = {
+                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(previewColors[i]).border(1.dp, Color.Gray, CircleShape))
+                                },
+                                label = { Text(label) }
+                            )
+                        }
                     }
 
                     Text("Time Position", fontSize = 12.sp, color = Color.Gray)

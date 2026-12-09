@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
     <uses-permission android:name="android.permission.health.WRITE_OXYGEN_SATURATION" />
+    <uses-permission android:name="android.permission.health.WRITE_BLOOD_PRESSURE" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
 

@@ -26,8 +26,11 @@ jobs:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > ci-debug.keystore
+            echo "Persistent keystore restored:"
+            keytool -list -keystore ci-debug.keystore -storepass android | grep -E "Alias|SHA1|SHA256" || true
+          else
+            echo "WARNING: DEBUG_KEYSTORE_B64 secret is empty!"
           fi
 
       - name: Setup Gradle
@@ -43,17 +46,17 @@ jobs:
             grep -E "e: |ERROR:|FAILURE:|What went wrong|Exception" -A 5 build.log | tail -n 35
             exit 1
           }
-          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v2.9-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk BoltSync-v3.0-debug.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: BoltSync-debug-apk
-          path: BoltSync-v2.9-debug.apk
+          path: BoltSync-v3.0-debug.apk
 
       - name: Publish Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.9-${{ github.run_number }}
-          name: BoltSync v2.9 (Build ${{ github.run_number }})
-          files: BoltSync-v2.9-debug.apk
+          tag_name: v3.0-${{ github.run_number }}
+          name: BoltSync v3.0 (Build ${{ github.run_number }})
+          files: BoltSync-v3.0-debug.apk

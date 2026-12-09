@@ -14,9 +14,21 @@ android {
         applicationId = "com.boltsync.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10 + buildRun
-        versionName = "2.9"
+        versionCode = 11 + buildRun
+        versionName = "3.0"
         buildConfigField("int", "BUILD_RUN", buildRun.toString())
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val ciKey = rootProject.file("ci-debug.keystore")
+            if (ciKey.exists()) {
+                storeFile = ciKey
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
