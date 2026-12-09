@@ -769,12 +769,11 @@ class WatchBleManager private constructor(private val context: Context) {
             if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_DATA) advanceHealthQueue()
             return
         }
-        if (pkt.size < 19) return
         if (activeHealthStep?.expectedOpcode == CyProtocol.CMD_TIMING_DATA) bumpHealthTimeout()
         if (sub == 0) {
             timingTotalPackets = pkt[3].toInt() and 0xFF
             timingPackets.clear()
-            log("0x1B type=$type header total=$timingTotalPackets")
+            log("0x1B type=$type header total=$timingTotalPackets (len=${pkt.size})")
         }
         timingPackets.add(pkt)
         if (timingTotalPackets >= 3 && timingPackets.size >= timingTotalPackets) {
@@ -782,7 +781,7 @@ class WatchBleManager private constructor(private val context: Context) {
             timingPackets.clear()
             if ((type == 1 || type == 2) && dataPkts.size >= 2) {
                 val p0 = dataPkts[0]
-                val tsMs = u32LE(p0, 3) * 1000L
+                val tsMs = if (p0.size >= 7) u32LE(p0, 3) * 1000L else 0L
                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val dateStr = if (tsMs > 0L) fmt.format(Date(tsMs)) else (activeHealthStep?.expectedDate ?: fmt.format(Date()))
                 val midnightSec = (fmt.parse(dateStr)?.time ?: tsMs) / 1000L
@@ -791,6 +790,7 @@ class WatchBleManager private constructor(private val context: Context) {
                 var slot = 0
 
                 fun addAt(b: ByteArray, off: Int) {
+                    if (off + 1 >= b.size) return
                     if (type == 1) {
                         val v = u16LE(b, off)
                         if (v in 50..100) spo2List.add(HealthDb.Spo2Point(midnightSec + slot * 300L, v))
