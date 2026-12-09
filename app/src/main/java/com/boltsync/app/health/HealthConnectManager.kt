@@ -62,13 +62,40 @@ object HealthConnectManager {
             }
 
             if (day.steps > 0) {
-                records.add(StepsRecord(day.steps.toLong(), dayStart.toInstant(), dayStart.offset, dayEnd.toInstant(), dayEnd.offset, Metadata.autoRecorded(device, "bs_steps_${day.date}")))
+                records.add(
+                    StepsRecord(
+                        count = day.steps.toLong(),
+                        startTime = dayStart.toInstant(),
+                        startZoneOffset = dayStart.offset,
+                        endTime = dayEnd.toInstant(),
+                        endZoneOffset = dayEnd.offset,
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_steps_${day.date}")
+                    )
+                )
             }
             if (day.distanceMeters > 0) {
-                records.add(DistanceRecord(dayStart.toInstant(), dayStart.offset, dayEnd.toInstant(), dayEnd.offset, Length.meters(day.distanceMeters.toDouble()), Metadata.autoRecorded(device, "bs_dist_${day.date}")))
+                records.add(
+                    DistanceRecord(
+                        startTime = dayStart.toInstant(),
+                        startZoneOffset = dayStart.offset,
+                        endTime = dayEnd.toInstant(),
+                        endZoneOffset = dayEnd.offset,
+                        distance = Length.meters(day.distanceMeters.toDouble()),
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_dist_${day.date}")
+                    )
+                )
             }
             if (day.caloriesRaw > 0) {
-                records.add(TotalCaloriesBurnedRecord(dayStart.toInstant(), dayStart.offset, dayEnd.toInstant(), dayEnd.offset, Energy.kilocalories(day.caloriesRaw / 1000.0), Metadata.autoRecorded(device, "bs_cal_${day.date}")))
+                records.add(
+                    TotalCaloriesBurnedRecord(
+                        startTime = dayStart.toInstant(),
+                        startZoneOffset = dayStart.offset,
+                        endTime = dayEnd.toInstant(),
+                        endZoneOffset = dayEnd.offset,
+                        energy = Energy.kilocalories(day.caloriesRaw / 1000.0),
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_cal_${day.date}")
+                    )
+                )
             }
             if (day.totalSleepMin > 0 && day.sleepStart.contains(":") && day.sleepEnd.contains(":")) {
                 val sTime = runCatching { LocalTime.parse(day.sleepStart) }.getOrNull()
@@ -79,31 +106,63 @@ object HealthConnectManager {
                     val startZ = startDate.atTime(sTime).atZone(zone)
                     if (endZ.isAfter(startZ)) {
                         val stages = mutableListOf<SleepSessionRecord.Stage>()
-                        var cursor = startZ.toInstant(); val endInst = endZ.toInstant()
+                        var cursor = startZ.toInstant()
+                        val endInst = endZ.toInstant()
                         fun addStage(mins: Int, type: Int) {
                             if (mins <= 0 || !cursor.isBefore(endInst)) return
                             val next = cursor.plusSeconds(mins * 60L)
                             val clamped = if (next.isAfter(endInst)) endInst else next
-                            if (clamped.isAfter(cursor)) { stages.add(SleepSessionRecord.Stage(cursor, clamped, type)); cursor = clamped }
+                            if (clamped.isAfter(cursor)) {
+                                stages.add(SleepSessionRecord.Stage(cursor, clamped, type))
+                                cursor = clamped
+                            }
                         }
                         addStage(day.deepMin, SleepSessionRecord.STAGE_TYPE_DEEP)
                         addStage(day.lightMin, SleepSessionRecord.STAGE_TYPE_LIGHT)
                         addStage(day.awakeMin, SleepSessionRecord.STAGE_TYPE_AWAKE)
-                        records.add(SleepSessionRecord(startZ.toInstant(), startZ.offset, endZ.toInstant(), endZ.offset, Metadata.autoRecorded(device, "bs_sleep_${day.date}"), "Invincible Plus Sleep", null, stages))
+                        records.add(
+                            SleepSessionRecord(
+                                startTime = startZ.toInstant(),
+                                startZoneOffset = startZ.offset,
+                                endTime = endZ.toInstant(),
+                                endZoneOffset = endZ.offset,
+                                title = "Invincible Plus Sleep",
+                                stages = stages,
+                                metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_sleep_${day.date}")
+                            )
+                        )
                     }
                 }
             }
 
             val hrPts = db.loadHrForDate(day.date)
             if (hrPts.isNotEmpty()) {
-                val samples = hrPts.map { HeartRateRecord.Sample(Instant.ofEpochSecond(it.tsSec), it.hr.toLong().coerceIn(30, 220)) }
+                val samples = hrPts.map {
+                    HeartRateRecord.Sample(Instant.ofEpochSecond(it.tsSec), it.hr.toLong().coerceIn(30, 220))
+                }
                 val sInst = samples.first().time
                 val eInst = if (samples.last().time.isAfter(sInst)) samples.last().time else sInst.plusSeconds(1)
-                records.add(HeartRateRecord(sInst, dayStart.offset, eInst, dayStart.offset, samples, Metadata.autoRecorded(device, "bs_hr_${day.date}")))
+                records.add(
+                    HeartRateRecord(
+                        startTime = sInst,
+                        startZoneOffset = dayStart.offset,
+                        endTime = eInst,
+                        endZoneOffset = dayStart.offset,
+                        samples = samples,
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_hr_${day.date}")
+                    )
+                )
             }
 
             for (pt in db.loadSpo2ForDate(day.date)) {
-                records.add(OxygenSaturationRecord(Instant.ofEpochSecond(pt.tsSec), dayStart.offset, Percentage(pt.spo2.toDouble().coerceIn(50.0, 100.0)), Metadata.autoRecorded(device, "bs_spo2_${pt.tsSec}")))
+                records.add(
+                    OxygenSaturationRecord(
+                        time = Instant.ofEpochSecond(pt.tsSec),
+                        zoneOffset = dayStart.offset,
+                        percentage = Percentage(pt.spo2.toDouble().coerceIn(50.0, 100.0)),
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_spo2_${pt.tsSec}")
+                    )
+                )
             }
 
             for (bp in db.loadBpForDate(day.date)) {
@@ -115,7 +174,7 @@ object HealthConnectManager {
                         diastolic = Pressure.millimetersOfMercury(bp.dia.toDouble().coerceIn(30.0, 180.0)),
                         bodyPosition = BloodPressureRecord.BODY_POSITION_UNKNOWN,
                         measurementLocation = BloodPressureRecord.MEASUREMENT_LOCATION_LEFT_WRIST,
-                        metadata = Metadata.autoRecorded(device, "bs_bp_${bp.tsSec}")
+                        metadata = Metadata.autoRecorded(device = device, clientRecordId = "bs_bp_${bp.tsSec}")
                     )
                 )
             }
@@ -123,7 +182,10 @@ object HealthConnectManager {
 
         if (records.isEmpty()) return@withContext "No synced health records to push yet."
         var totalWritten = 0
-        for (batch in records.chunked(200)) { client.insertRecords(batch); totalWritten += batch.size }
+        for (batch in records.chunked(200)) {
+            client.insertRecords(batch)
+            totalWritten += batch.size
+        }
         "Synced $totalWritten records across ${days.size} day(s) to Health Connect!"
     }
 }
