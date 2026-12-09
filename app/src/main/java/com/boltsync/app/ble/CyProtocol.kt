@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -71,6 +73,16 @@ object CyProtocol {
         val hour: Int,
         val minute: Int,
         val days: BooleanArray = BooleanArray(7) { true }
+    )
+
+    data class DialOverlaySpec(
+        val ringStyle: Int = 0, // 0=None, 1=Ring, 2=Ticks, 3=Ring+Ticks
+        val customText: String = "",
+        val fontStyle: Int = 0, // 0=Bold, 1=Serif, 2=Mono, 3=Light, 4=Italic
+        val overlayColor: Int = 0xFF4FC3F7.toInt(),
+        val textYFrac: Float = 0.80f,
+        val showWeatherBadge: Boolean = false,
+        val weatherBadgeText: String = ""
     )
 
     fun crc8Sum(data: ByteArray, length: Int = data.size - 1): Byte {
@@ -303,7 +315,85 @@ object CyProtocol {
         return outPaletteSet.toIntArray().sortedDescending().toIntArray() to remap
     }
 
-    fun cropWithTransform(src: Bitmap, dstW: Int, dstH: Int, zoom: Float = 1f, panX: Float = 0f, panY: Float = 0f): Bitmap {
+    fun drawDialOverlay(canvas: Canvas, sizePx: Float, spec: DialOverlaySpec) {
+        val cx = sizePx / 2f
+        val cy = sizePx / 2f
+        if (spec.ringStyle == 1 || spec.ringStyle == 3) {
+            val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = spec.overlayColor
+                strokeWidth = sizePx * 0.016f
+            }
+            canvas.drawCircle(cx, cy, sizePx * 0.475f, rp)
+        }
+        if (spec.ringStyle == 2 || spec.ringStyle == 3) {
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = spec.overlayColor
+                strokeCap = Paint.Cap.ROUND
+            }
+            for (i in 0 until 60) {
+                val major = i % 5 == 0
+                val ang = Math.toRadians((i * 6.0) - 90.0)
+                val rOut = sizePx * 0.485f
+                val rIn = sizePx * (if (major) 0.435f else 0.460f)
+                tp.strokeWidth = sizePx * (if (major) 0.011f else 0.005f)
+                tp.alpha = if (major) 255 else 170
+                canvas.drawLine(
+                    (cx + Math.cos(ang) * rIn).toFloat(),
+                    (cy + Math.sin(ang) * rIn).toFloat(),
+                    (cx + Math.cos(ang) * rOut).toFloat(),
+                    (cy + Math.sin(ang) * rOut).toFloat(),
+                    tp
+                )
+            }
+        }
+        if (spec.showWeatherBadge && spec.weatherBadgeText.isNotBlank()) {
+            val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = spec.overlayColor
+                textSize = sizePx * 0.052f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val tw = bp.measureText(spec.weatherBadgeText)
+            val padX = sizePx * 0.045f
+            val padY = sizePx * 0.025f
+            val yCenter = sizePx * 0.175f
+            val rect = RectF(cx - tw / 2f - padX, yCenter - bp.textSize * 0.7f - padY, cx + tw / 2f + padX, yCenter + bp.textSize * 0.3f + padY)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAA000000.toInt(); style = Paint.Style.FILL }
+            val brPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = spec.overlayColor; style = Paint.Style.STROKE; strokeWidth = sizePx * 0.006f }
+            canvas.drawRoundRect(rect, sizePx * 0.04f, sizePx * 0.04f, bgPaint)
+            canvas.drawRoundRect(rect, sizePx * 0.04f, sizePx * 0.04f, brPaint)
+            canvas.drawText(spec.weatherBadgeText, cx, yCenter, bp)
+        }
+        if (spec.customText.isNotBlank()) {
+            val tf = when (spec.fontStyle) {
+                1 -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                2 -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                3 -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+                4 -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+                else -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = spec.overlayColor
+                textSize = sizePx * 0.072f
+                textAlign = Paint.Align.CENTER
+                typeface = tf
+                setShadowLayer(sizePx * 0.015f, 0f, sizePx * 0.004f, 0xCC000000.toInt())
+            }
+            canvas.drawText(spec.customText.trim(), cx, sizePx * spec.textYFrac, tp)
+        }
+    }
+
+    fun cropWithTransform(
+        src: Bitmap,
+        dstW: Int,
+        dstH: Int,
+        zoom: Float = 1f,
+        panX: Float = 0f,
+        panY: Float = 0f,
+        overlay: DialOverlaySpec? = null
+    ): Bitmap {
         val baseScale = maxOf(dstW.toFloat() / src.width, dstH.toFloat() / src.height) * zoom.coerceAtLeast(0.5f)
         val maxPanX = maxOf(dstW * 0.45f, ((src.width * baseScale) - dstW) / 2f)
         val maxPanY = maxOf(dstH * 0.45f, ((src.height * baseScale) - dstH) / 2f)
@@ -318,6 +408,7 @@ object CyProtocol {
             postTranslate((dstW - src.width * baseScale) / 2f + cx, (dstH - src.height * baseScale) / 2f + cy)
         }
         canvas.drawBitmap(src, m, paint)
+        if (overlay != null) drawDialOverlay(canvas, dstW.toFloat(), overlay)
         return out
     }
 

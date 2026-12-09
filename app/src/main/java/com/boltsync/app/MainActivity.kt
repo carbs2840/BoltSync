@@ -256,6 +256,36 @@ fun WatchTab(ble: WatchBleManager, onRequestPerms: () -> Unit) {
                 }
             }
 
+            item {
+                var alertMsg by remember { mutableStateOf("") }
+                var alertType by remember { mutableIntStateOf(6) }
+                val alertTypes = listOf(1 to "SMS", 6 to "WhatsApp", 0 to "Call", 11 to "Instagram", 16 to "Telegram", 17 to "Discord", 14 to "Other")
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Send Custom Watch Alert", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = alertMsg,
+                            onValueChange = { alertMsg = it },
+                            label = { Text("Type message to display on watch") },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 2
+                        )
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            alertTypes.forEach { (code, label) ->
+                                FilterChip(selected = alertType == code, onClick = { alertType = code }, label = { Text(label) })
+                            }
+                        }
+                        Button(
+                            enabled = alertMsg.isNotBlank(),
+                            onClick = {
+                                ble.pushNotification(alertType, alertMsg.trim())
+                                alertMsg = ""
+                            }
+                        ) { Text("Send Notification to Watch") }
+                    }
+                }
+            }
+
             item { Text("Watch Alarms (Slots 1–5)", style = MaterialTheme.typography.titleSmall) }
             items(alarms) { alarm ->
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -356,6 +386,8 @@ fun WeatherTab(ble: WatchBleManager) {
             statusText = "Fetching Open-Meteo forecast..."
             try {
                 val res = WeatherService.fetchForecast(lat, lon)
+                val cond = res.summary.substringAfter("(").substringBefore(")")
+                prefs.edit().putString("last_weather_badge", "${res.currentTempC}°C • $cond").apply()
                 forecastDays = res.days
                 ble.syncWeatherDays(res.days)
                 statusText = "Pushed to watch: ${res.summary}"
@@ -725,8 +757,33 @@ fun DialsTab(ble: WatchBleManager) {
     var panY by remember { mutableFloatStateOf(prefs.getFloat("dial_panY", 0f)) }
     var boxSizePx by remember { mutableFloatStateOf(400f) }
 
+    var ringStyle by remember { mutableIntStateOf(prefs.getInt("ov_ring", 0)) }
+    var fontStyle by remember { mutableIntStateOf(prefs.getInt("ov_font", 0)) }
+    var ovColorIdx by remember { mutableIntStateOf(prefs.getInt("ov_color", 0)) }
+    var customOvText by remember { mutableStateOf(prefs.getString("ov_text", "") ?: "") }
+    var textYFrac by remember { mutableFloatStateOf(prefs.getFloat("ov_y", 0.80f)) }
+    var showWeatherBadge by remember { mutableStateOf(prefs.getBoolean("ov_weather", false)) }
+    var experimentalIds by remember { mutableStateOf(false) }
+
     var localMsg by remember { mutableStateOf("") }
     var customBinName by remember { mutableStateOf("Clock800D0999") }
+
+    val ovColorList = listOf(
+        "Cyan" to Color(0xFF4FC3F7), "White" to Color(0xFFFFFFFF), "Gold" to Color(0xFFFFD54F),
+        "Coral" to Color(0xFFFF5252), "Neon" to Color(0xFF69F0AE), "Pink" to Color(0xFFFF4081),
+        "Purple" to Color(0xFFB388FF), "Orange" to Color(0xFFFF9100), "Ice" to Color(0xFF80D8FF),
+        "Lime" to Color(0xFFEEFF41), "Crimson" to Color(0xFFD50000), "Silver" to Color(0xFFB0BEC5)
+    )
+    val weatherBadgeText = prefs.getString("last_weather_badge", "Sync Weather")?.takeIf { it.isNotBlank() } ?: "Sync Weather"
+    val overlaySpec = CyProtocol.DialOverlaySpec(
+        ringStyle = ringStyle,
+        customText = customOvText,
+        fontStyle = fontStyle,
+        overlayColor = ovColorList.getOrElse(ovColorIdx) { "Cyan" to Color(0xFF4FC3F7) }.second.toArgb(),
+        textYFrac = textYFrac,
+        showWeatherBadge = showWeatherBadge,
+        weatherBadgeText = weatherBadgeText
+    )
 
     val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
     val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
@@ -760,6 +817,12 @@ fun DialsTab(ble: WatchBleManager) {
             .putFloat("dial_zoom", zoom)
             .putFloat("dial_panX", panX)
             .putFloat("dial_panY", panY)
+            .putInt("ov_ring", ringStyle)
+            .putInt("ov_font", fontStyle)
+            .putInt("ov_color", ovColorIdx)
+            .putString("ov_text", customOvText)
+            .putFloat("ov_y", textYFrac)
+            .putBoolean("ov_weather", showWeatherBadge)
             .apply()
     }
 
@@ -853,9 +916,9 @@ fun DialsTab(ble: WatchBleManager) {
                                 .clickable(enabled = sourceBitmap != null) { showCropDialog = true },
                             contentAlignment = overlayAlign
                         ) {
-                            sourceBitmap?.let { bmp ->
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    drawIntoCanvas { canvas ->
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawIntoCanvas { canvas ->
+                                    sourceBitmap?.let { bmp ->
                                         val ratio = size.width / resolution.toFloat()
                                         val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
                                         val tx = (resolution - bmp.width * s) / 2f + panX
@@ -863,8 +926,12 @@ fun DialsTab(ble: WatchBleManager) {
                                         val m = Matrix().apply { postScale(s * ratio, s * ratio); postTranslate(tx * ratio, ty * ratio) }
                                         canvas.nativeCanvas.drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
                                     }
+                                    CyProtocol.drawDialOverlay(canvas.nativeCanvas, size.width, overlaySpec)
                                 }
-                            } ?: Text("Tap '1. Pick Photo' below", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
+                            }
+                            if (sourceBitmap == null) {
+                                Text("Tap '1. Pick Photo' below", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
+                            }
 
                             Column(
                                 modifier = Modifier.padding(20.dp),
@@ -902,7 +969,7 @@ fun DialsTab(ble: WatchBleManager) {
                                 scope.launch {
                                     localMsg = "Cropping & packing ${resolution}x$resolution ABM..."
                                     val pair = withContext(Dispatchers.IO) {
-                                        val croppedBg = CyProtocol.cropWithTransform(bmp, resolution, resolution, zoom, panX, panY)
+                                        val croppedBg = CyProtocol.cropWithTransform(bmp, resolution, resolution, zoom, panX, panY, overlaySpec)
                                         val croppedThumb = Bitmap.createScaledBitmap(croppedBg, 300, 300, true)
                                         CyProtocol.buildAbmBinFromCropped(croppedThumb) to CyProtocol.buildAbmBinFromCropped(croppedBg)
                                     }
@@ -958,6 +1025,70 @@ fun DialsTab(ble: WatchBleManager) {
 
                     OutlinedButton(onClick = { saveModulePrefs(); ble.sendNormal(buildCustomPacket(changeBg = false)) }) {
                         Text("Apply Modules Only (No Re-Upload)")
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Wallpaper Overlay Studio (Baked into Background)", style = MaterialTheme.typography.titleSmall, color = Color(0xFF4FC3F7))
+
+                    Text("Bezel Style", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("None", "Ring", "Ticks", "Ring + Ticks").forEachIndexed { i, lbl ->
+                            FilterChip(selected = ringStyle == i, onClick = { ringStyle = i; saveModulePrefs() }, label = { Text(lbl) })
+                        }
+                    }
+
+                    Text("Overlay Color (12 Colors)", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ovColorList.forEachIndexed { i, (lbl, col) ->
+                            FilterChip(
+                                selected = ovColorIdx == i,
+                                onClick = { ovColorIdx = i; saveModulePrefs() },
+                                leadingIcon = { Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(col)) },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+
+                    Text("Overlay Font", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Bold", "Serif", "Mono", "Light", "Italic").forEachIndexed { i, lbl ->
+                            FilterChip(selected = fontStyle == i, onClick = { fontStyle = i; saveModulePrefs() }, label = { Text(lbl) })
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = customOvText,
+                        onValueChange = { customOvText = it },
+                        label = { Text("Custom Dial Text / Quote / Name") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0.26f to "Top", 0.78f to "Lower", 0.88f to "Bottom").forEach { (y, lbl) ->
+                            FilterChip(selected = textYFrac == y, onClick = { textYFrac = y; saveModulePrefs() }, label = { Text("Text: $lbl") })
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("Weather Badge ($weatherBadgeText)", fontSize = 13.sp)
+                            Text("Re-upload wallpaper to refresh baked badge", fontSize = 10.sp, color = Color.Gray)
+                        }
+                        Switch(checked = showWeatherBadge, onCheckedChange = { showWeatherBadge = it; saveModulePrefs() })
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Test Extra Firmware IDs (0x66)", fontSize = 13.sp)
+                        Switch(checked = experimentalIds, onCheckedChange = { experimentalIds = it })
+                    }
+                    if (experimentalIds) {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { theme = (theme + 1) % 13 }) { Text("Theme=$theme +") }
+                            OutlinedButton(onClick = { colorIdx = (colorIdx + 1) % 16 }) { Text("Color=$colorIdx +") }
+                            OutlinedButton(onClick = { topMod = (topMod + 1) % 13 }) { Text("Top=$topMod +") }
+                            OutlinedButton(onClick = { bottomMod = (bottomMod + 1) % 13 }) { Text("Bot=$bottomMod +") }
+                        }
                     }
                 }
             }

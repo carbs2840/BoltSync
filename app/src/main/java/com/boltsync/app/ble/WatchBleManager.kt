@@ -586,6 +586,7 @@ class WatchBleManager private constructor(private val context: Context) {
         ioScope.launch {
             try {
                 val res = WeatherService.fetchForecast(lat.toDouble(), lon.toDouble())
+                prefs.edit().putString("last_weather_badge", "${res.currentTempC}°C").apply()
                 syncWeatherDays(res.days)
             } catch (e: Exception) {
                 log("Auto weather sync skipped: ${e.message}")
