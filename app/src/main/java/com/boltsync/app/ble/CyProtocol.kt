@@ -266,6 +266,86 @@ object CyProtocol {
 
     fun dialFinishPacket(): ByteArray = hexToBytes("BC330000FFFF")
 
+    fun buildNativeAnimatedClockBin(
+        frames: List<Bitmap>,
+        intervalMs: Int = 100,
+        thumb: Bitmap? = null
+    ): Pair<String, ByteArray> {
+        val clockId = 55013 // 0xD6E5
+        val resName = "Clock${clockId}_res"
+
+        // 1. Build Thumb ABM (300x300)
+        val firstFrame = frames.firstOrNull() ?: Bitmap.createBitmap(466, 466, Bitmap.Config.ARGB_8888)
+        val thumbBmp = thumb ?: centerCropBitmap(firstFrame, 300, 300)
+        val thumbAbm = buildAbmBinFromCropped(thumbBmp)
+
+        // 2. Build all animated frame ABM blobs (466x466)
+        val frameAbms = frames.map { frame ->
+            val cropped = if (frame.width == 466 && frame.height == 466) frame else centerCropBitmap(frame, 466, 466)
+            buildAbmBinFromCropped(cropped)
+        }
+
+        // 3. Assemble Image Block (Thumb + Frames)
+        val imgBlock = ByteArrayOutputStream()
+        val thumbOffsetInImg = 0
+        val thumbLen = thumbAbm.size
+        imgBlock.write(thumbAbm)
+
+        val frameOffsets = mutableListOf<Pair<Int, Int>>() // Pair(offsetInImgBlock, length)
+        for (fAbm in frameAbms) {
+            val off = imgBlock.size()
+            val len = fAbm.size
+            imgBlock.write(fAbm)
+            frameOffsets.add(off to len)
+        }
+        val imgBytes = imgBlock.toByteArray()
+        val imgStartAddr = 12 // header is 12 bytes
+        val imgLength = imgBytes.size
+        val infoStartAddr = imgStartAddr + imgLength
+
+        // 4. Build Info/Layer Block
+        val infoBlock = ByteArrayOutputStream()
+        fun writeU32(v: Int) {
+            infoBlock.write(v and 0xFF)
+            infoBlock.write((v ushr 8) and 0xFF)
+            infoBlock.write((v ushr 16) and 0xFF)
+            infoBlock.write((v ushr 24) and 0xFF)
+        }
+
+        // Layer 0: Animated GIF Layer (DATA_TYPE_ANIMAL_COUNTER = 52)
+        writeU32(0) // drawType = 0 (DRAW_TYPE_DEFAULT)
+        writeU32(52) // dataType = 52 (DATA_TYPE_ANIMAL_COUNTER)
+        writeU32(intervalMs) // interval in ms
+        writeU32(0) // alignType = 0
+        writeU32(0) // x = 0
+        writeU32(0) // y = 0
+        writeU32(frameOffsets.size) // num frames
+
+        for ((offInImg, len) in frameOffsets) {
+            writeU32(imgStartAddr + offInImg) // absolute file offset to frame ABM
+            writeU32(len) // length of frame ABM
+        }
+
+        val infoBytes = infoBlock.toByteArray()
+
+        // 5. Build Complete File: 12-byte Header + Image Block + Info Block
+        val fileOut = ByteArrayOutputStream(12 + imgBytes.size + infoBytes.size)
+        fun writeHeaderU32(v: Int) {
+            fileOut.write(v and 0xFF)
+            fileOut.write((v ushr 8) and 0xFF)
+            fileOut.write((v ushr 16) and 0xFF)
+            fileOut.write((v ushr 24) and 0xFF)
+        }
+
+        writeHeaderU32(imgStartAddr)
+        writeHeaderU32(imgLength)
+        writeHeaderU32(infoStartAddr)
+        fileOut.write(imgBytes)
+        fileOut.write(infoBytes)
+
+        return resName to fileOut.toByteArray()
+    }
+
     private fun quantizeMedianCut2048(counts: IntArray): Pair<IntArray, IntArray> {
         val uniqueList = IntArray(counts.count { it > 0 })
         var uIdx = 0

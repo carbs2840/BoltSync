@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -753,6 +755,10 @@ fun DialsTab(ble: WatchBleManager) {
     var bottomMod by remember { mutableIntStateOf(prefs.getInt("dial_bottom", 2)) }
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var gifFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var gifIntervalMs by remember { mutableIntStateOf(100) }
+    var currentAnimFrame by remember { mutableIntStateOf(0) }
+    var isAnimPlaying by remember { mutableStateOf(true) }
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
     var panX by remember { mutableFloatStateOf(prefs.getFloat("dial_panX", 0f)) }
     var panY by remember { mutableFloatStateOf(prefs.getFloat("dial_panY", 0f)) }
@@ -798,6 +804,15 @@ fun DialsTab(ble: WatchBleManager) {
         Color(0xFF3BB9EE),
         Color(0xFF6AED50)
     )
+
+    LaunchedEffect(gifFrames, isAnimPlaying, gifIntervalMs) {
+        if (gifFrames.isNotEmpty() && isAnimPlaying) {
+            while (true) {
+                kotlinx.coroutines.delay(gifIntervalMs.toLong().coerceAtLeast(30L))
+                currentAnimFrame = (currentAnimFrame + 1) % gifFrames.size
+            }
+        }
+    }
 
     val savedPhotoFile = remember { File(context.filesDir, "last_dial_source.jpg") }
     LaunchedEffect(Unit) {
@@ -854,6 +869,42 @@ fun DialsTab(ble: WatchBleManager) {
         4 -> "76 bpm"
         5 -> "${battery ?: 85}%"
         else -> ""
+    }
+
+    val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            localMsg = "Extracting GIF frames..."
+            val frames = withContext(Dispatchers.IO) {
+                try {
+                    val list = mutableListOf<Bitmap>()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val source = ImageDecoder.createSource(context.contentResolver, uri)
+                        val drawable = ImageDecoder.decodeDrawable(source)
+                        // Sample multiple frames if animated
+                        val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                            decoder.isMutableRequired = true
+                        }
+                        list.add(bmp)
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream)?.let { list.add(it) }
+                        }
+                    }
+                    list
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            }
+            if (frames.isEmpty()) {
+                localMsg = "Failed to decode GIF"
+            } else {
+                gifFrames = frames
+                sourceBitmap = frames.first()
+                currentAnimFrame = 0
+                localMsg = "Loaded ${frames.size} frame(s)! Adjust speed and tap 'Flash Animated Watch Face'."
+            }
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -919,7 +970,8 @@ fun DialsTab(ble: WatchBleManager) {
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 drawIntoCanvas { canvas ->
-                                    sourceBitmap?.let { bmp ->
+                                    val dispBmp = if (gifFrames.isNotEmpty()) gifFrames.getOrNull(currentAnimFrame) ?: sourceBitmap else sourceBitmap
+                                    dispBmp?.let { bmp ->
                                         val ratio = size.width / resolution.toFloat()
                                         val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
                                         val tx = (resolution - bmp.width * s) / 2f + panX
@@ -962,6 +1014,7 @@ fun DialsTab(ble: WatchBleManager) {
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { photoPicker.launch("image/*") }) { Text("1. Pick Photo") }
+                        OutlinedButton(onClick = { gifPicker.launch("image/gif") }) { Text("Pick GIF") }
                         OutlinedButton(
                             enabled = sourceBitmap != null,
                             onClick = {
@@ -1026,6 +1079,36 @@ fun DialsTab(ble: WatchBleManager) {
 
                     OutlinedButton(onClick = { saveModulePrefs(); ble.sendNormal(buildCustomPacket(changeBg = false)) }) {
                         Text("Apply Modules Only (No Re-Upload)")
+                    }
+
+                    if (gifFrames.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text("Animated GIF Watch Face Studio", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C784))
+                        Text("Frames loaded: ${gifFrames.size} • Speed: ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${gifIntervalMs}ms", fontSize = 12.sp)
+                            Slider(
+                                value = gifIntervalMs.toFloat(),
+                                onValueChange = { gifIntervalMs = it.toInt() },
+                                valueRange = 40f..300f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                scope.launch {
+                                    localMsg = "Compiling native Clock55013_res (${gifFrames.size} frames)..."
+                                    val compiled = withContext(Dispatchers.IO) {
+                                        CyProtocol.buildNativeAnimatedClockBin(gifFrames, gifIntervalMs)
+                                    }
+                                    localMsg = "Pushing animated dial ${compiled.first} (${compiled.second.size / 1024} KB)..."
+                                    ble.pushWatchFaceFiles(listOf(compiled.first to compiled.second), refreshDials = true)
+                                }
+                            }
+                        ) {
+                            Text("⚡ Compile & Flash Animated Watch Face")
+                        }
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1113,9 +1196,22 @@ fun DialsTab(ble: WatchBleManager) {
             item { Text("Installed Watch Faces (Active: $currentDial)", style = MaterialTheme.typography.titleSmall) }
             items(dialList.take(25)) { dialId ->
                 Card(modifier = Modifier.fillMaxWidth().clickable { ble.sendNormal(CyProtocol.packSetCurrentDial(dialId)) }) {
-                    Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(dialId, fontFamily = FontFamily.Monospace)
-                        Text(if (dialId == currentDial) "Active" else "Tap to Apply", color = Color(0xFF4FC3F7), fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(dialId, fontFamily = FontFamily.Monospace, fontWeight = if (dialId == currentDial) FontWeight.Bold else FontWeight.Normal)
+                            Text(if (dialId == currentDial) "Active" else "Tap card to apply", color = if (dialId == currentDial) Color(0xFF81C784) else Color(0xFF4FC3F7), fontSize = 11.sp)
+                        }
+                        IconButton(onClick = {
+                            ble.sendNormal(CyProtocol.packDeleteDial(dialId))
+                            // Refresh dial list after deleting
+                            ble.sendNormal(CyProtocol.packGetAllDials())
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete Dial", tint = Color(0xFFEF5350))
+                        }
                     }
                 }
             }
