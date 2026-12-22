@@ -276,12 +276,12 @@ object CyProtocol {
 
         // 1. Build Thumb ABM (300x300)
         val firstFrame = frames.firstOrNull() ?: Bitmap.createBitmap(466, 466, Bitmap.Config.ARGB_8888)
-        val thumbBmp = thumb ?: centerCropBitmap(firstFrame, 300, 300)
+        val thumbBmp = thumb ?: cropWithTransform(firstFrame, 300, 300)
         val thumbAbm = buildAbmBinFromCropped(thumbBmp)
 
         // 2. Build all animated frame ABM blobs (466x466)
         val frameAbms = frames.map { frame ->
-            val cropped = if (frame.width == 466 && frame.height == 466) frame else centerCropBitmap(frame, 466, 466)
+            val cropped = if (frame.width == 466 && frame.height == 466) frame else cropWithTransform(frame, 466, 466)
             buildAbmBinFromCropped(cropped)
         }
 
