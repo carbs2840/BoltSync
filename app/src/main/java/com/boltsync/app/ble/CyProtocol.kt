@@ -51,6 +51,7 @@ object CyProtocol {
     const val CMD_CUSTOM_DIAL = 102
     const val CMD_GET_ALL_DIAL = 103
     const val CMD_SET_CURRENT_DIAL = 104
+    const val CMD_DELETE_PUSH_DIAL = 107
     const val CMD_DEVICE_FUNCTION = 108
     const val CMD_NOTIFY_MSG = 114
 
