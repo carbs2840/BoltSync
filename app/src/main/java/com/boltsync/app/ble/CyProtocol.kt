@@ -219,6 +219,9 @@ object CyProtocol {
     fun packCustomDialConfig(changeBg: Boolean = true, useDefaultBg: Boolean = false, theme: Int = 0, color: Int = 0, timePosition: Int = 0, timeTop: Int = 0, timeBottom: Int = 0): ByteArray =
         packCommand(CMD_CUSTOM_DIAL, OPS_WRITE, byteArrayOf(if (changeBg) 1 else 0, if (useDefaultBg) 1 else 0, theme.toByte(), color.toByte(), timePosition.toByte(), timeTop.toByte(), timeBottom.toByte()))
 
+    fun packDeleteDial(dialHex: String): ByteArray =
+        packCommand(CMD_DELETE_PUSH_DIAL, null, hexToBytes(dialHex).reversedArray())
+
     fun packSetCurrentDial(dialHex: String): ByteArray =
         packCommand(CMD_SET_CURRENT_DIAL, null, hexToBytes(dialHex).reversedArray())
 
