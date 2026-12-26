@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -32,11 +30,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wallpaper
@@ -49,15 +49,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,8 +77,10 @@ import com.boltsync.app.update.UpdateChecker
 import com.boltsync.app.weather.WeatherService
 import com.boltsync.app.weather.WeatherSyncWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import pl.droidsonroids.gif.GifDrawable
 import java.io.File
 import java.io.FileOutputStream
 
@@ -141,12 +144,26 @@ fun BoltSyncApp(ble: WatchBleManager) {
         topBar = {
             TopAppBar(
                 title = {
-                    val sub = when (overlayScreen) {
-                        "settings" -> "Settings & Updates"
-                        "logs" -> "Live BLE Console"
-                        else -> "BoltSync v${BuildConfig.VERSION_NAME}"
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_boltsync_logo),
+                            contentDescription = "Logo",
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column {
+                            Text(
+                                when (overlayScreen) {
+                                    "settings" -> "Settings & Updates"
+                                    "logs" -> "Live BLE Console"
+                                    else -> "BoltSync v${BuildConfig.VERSION_NAME}"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            )
+                            Text("Made by Suhas Reddy", fontSize = 10.sp, color = Color(0xFF81C784))
+                        }
                     }
-                    Text(sub, fontWeight = FontWeight.SemiBold)
                 },
                 navigationIcon = {
                     if (overlayScreen != null) {
@@ -760,7 +777,7 @@ fun DialsTab(ble: WatchBleManager) {
     var gifIntervalMs by remember { mutableIntStateOf(120) }
     var gifMaxFrames by remember { mutableIntStateOf(5) }
     var currentAnimFrame by remember { mutableIntStateOf(0) }
-    var isAnimPlaying by remember { mutableStateOf(true) }
+
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
     var panX by remember { mutableFloatStateOf(prefs.getFloat("dial_panX", 0f)) }
     var panY by remember { mutableFloatStateOf(prefs.getFloat("dial_panY", 0f)) }
@@ -772,10 +789,17 @@ fun DialsTab(ble: WatchBleManager) {
     var customOvText by remember { mutableStateOf(prefs.getString("ov_text", "") ?: "") }
     var textYFrac by remember { mutableFloatStateOf(prefs.getFloat("ov_y", 0.80f)) }
     var showWeatherBadge by remember { mutableStateOf(prefs.getBoolean("ov_weather", false)) }
-    var experimentalIds by remember { mutableStateOf(false) }
 
     var localMsg by remember { mutableStateOf("") }
-    var customBinName by remember { mutableStateOf("Clock800D0999") }
+    var showCropDialog by remember { mutableStateOf(false) }
+
+    val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
+    val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
+    val colorLabels = listOf("White", "Orange", "Black", "Red", "Yellow", "Blue", "Green")
+    val previewColors = listOf(
+        Color(0xFFFFFFFF), Color(0xFFF87B28), Color(0xFF000000),
+        Color(0xFFF05151), Color(0xFFFCEF1A), Color(0xFF3BB9EE), Color(0xFF6AED50)
+    )
 
     val ovColorList = listOf(
         "Cyan" to Color(0xFF4FC3F7), "White" to Color(0xFFFFFFFF), "Gold" to Color(0xFFFFD54F),
@@ -794,34 +818,19 @@ fun DialsTab(ble: WatchBleManager) {
         weatherBadgeText = weatherBadgeText
     )
 
-    val posNames = listOf("Center", "Top", "Bottom", "Left", "Right")
-    val modNames = listOf("None", "Date", "Steps", "Calories", "HR", "Battery")
-    val colorLabels = listOf("White", "Orange", "Black", "Red", "Yellow", "Blue", "Green")
-    val previewColors = listOf(
-        Color(0xFFFFFFFF),
-        Color(0xFFF87B28),
-        Color(0xFF000000),
-        Color(0xFFF05151),
-        Color(0xFFFCEF1A),
-        Color(0xFF3BB9EE),
-        Color(0xFF6AED50)
-    )
-
-    LaunchedEffect(gifFrames, isAnimPlaying, gifIntervalMs) {
-        if (gifFrames.isNotEmpty() && isAnimPlaying) {
-            while (true) {
-                kotlinx.coroutines.delay(gifIntervalMs.toLong().coerceAtLeast(30L))
-                currentAnimFrame = (currentAnimFrame + 1) % gifFrames.size
-            }
-        }
-    }
-
     val savedPhotoFile = remember { File(context.filesDir, "last_dial_source.jpg") }
     LaunchedEffect(Unit) {
         if (sourceBitmap == null && savedPhotoFile.exists()) {
-            withContext(Dispatchers.IO) {
-                BitmapFactory.decodeFile(savedPhotoFile.absolutePath)
-            }?.let { sourceBitmap = it }
+            withContext(Dispatchers.IO) { BitmapFactory.decodeFile(savedPhotoFile.absolutePath) }?.let { sourceBitmap = it }
+        }
+    }
+
+    LaunchedEffect(gifFrames, gifIntervalMs) {
+        if (gifFrames.isNotEmpty()) {
+            while (true) {
+                delay(gifIntervalMs.toLong().coerceAtLeast(30L))
+                currentAnimFrame = (currentAnimFrame + 1) % gifFrames.size
+            }
         }
     }
 
@@ -844,21 +853,11 @@ fun DialsTab(ble: WatchBleManager) {
             .apply()
     }
 
-    var showCropDialog by remember { mutableStateOf(false) }
-
     fun clampPan(bmp: Bitmap, z: Float, px: Float, py: Float): Pair<Float, Float> {
         val base = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * z.coerceAtLeast(0.5f)
         val maxX = maxOf(resolution * 0.45f, ((bmp.width * base) - resolution) / 2f)
         val maxY = maxOf(resolution * 0.45f, ((bmp.height * base) - resolution) / 2f)
         return px.coerceIn(-maxX, maxX) to py.coerceIn(-maxY, maxY)
-    }
-
-    fun getFileName(uri: Uri): String {
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
-        }
-        return "ClockCustom"
     }
 
     fun buildCustomPacket(changeBg: Boolean): ByteArray =
@@ -873,15 +872,38 @@ fun DialsTab(ble: WatchBleManager) {
         else -> ""
     }
 
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            localMsg = "Loading photo into studio..."
+            val bmp = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.also { decoded ->
+                        FileOutputStream(savedPhotoFile).use { out -> decoded.compress(Bitmap.CompressFormat.JPEG, 95, out) }
+                    }
+                }
+            }
+            if (bmp == null) {
+                localMsg = "Failed to decode image"
+            } else {
+                gifFrames = emptyList()
+                sourceBitmap = bmp
+                zoom = 1f; panX = 0f; panY = 0f
+                saveModulePrefs()
+                localMsg = "Photo loaded! Adjust frame/modules, then tap Flash to Watch."
+            }
+        }
+    }
+
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             localMsg = "Extracting GIF frames..."
             val frames = withContext(Dispatchers.IO) {
                 val list = mutableListOf<Bitmap>()
-                var gif: pl.droidsonroids.gif.GifDrawable? = null
+                var gif: GifDrawable? = null
                 try {
-                    gif = pl.droidsonroids.gif.GifDrawable(context.contentResolver, uri)
+                    gif = GifDrawable(context.contentResolver, uri)
                     val total = gif.numberOfFrames.coerceAtLeast(1)
                     val maxFrames = 10
                     val step = if (total > maxFrames) total.toFloat() / maxFrames else 1f
@@ -906,53 +928,27 @@ fun DialsTab(ble: WatchBleManager) {
                 gifFrames = frames
                 sourceBitmap = frames.first()
                 currentAnimFrame = 0
-                localMsg = "Loaded ${frames.size} animated frame(s)! Adjust speed & tap Flash."
+                localMsg = "Loaded ${frames.size} animated frames! Adjust speed & tap Flash."
             }
         }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            localMsg = "Loading photo into cropper..."
-            val bmp = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)?.also { decoded ->
-                        FileOutputStream(savedPhotoFile).use { out ->
-                            decoded.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                        }
-                    }
-                }
-            }
-            if (bmp == null) {
-                localMsg = "Failed to decode image"
-            } else {
-                sourceBitmap = bmp
-                zoom = 1f; panX = 0f; panY = 0f
-                saveModulePrefs()
-                localMsg = "Drag & pinch to crop, pick modules below, then tap Upload!"
-            }
-        }
-    }
-
-    val binPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val origName = getFileName(uri)
-            val pushName = customBinName.trim().ifEmpty { origName.removeSuffix(".bin") }
-            val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-            if (bytes == null || bytes.isEmpty()) { localMsg = "Failed to read file"; return@launch }
-            localMsg = "Pushing '$origName' as '$pushName' (${bytes.size / 1024} KB)..."
-            ble.pushWatchFaceFiles(listOf(pushName to bytes), customDialPacket = null, refreshDials = true)
-        }
-    }
-
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // TOP CARD: Live Watch Face Display & Core Actions
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Custom Watch Face Studio", style = MaterialTheme.typography.titleMedium)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Watch Face Studio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
+                    // Centered circular watch face display
                     val modColor = previewColors.getOrElse(colorIdx) { Color.White }
                     val overlayAlign = when (timePos) {
                         1 -> Alignment.TopCenter
@@ -962,185 +958,198 @@ fun DialsTab(ble: WatchBleManager) {
                         else -> Alignment.Center
                     }
 
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .size(220.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black)
-                                .border(3.dp, Color(0xFF4FC3F7), CircleShape)
-                                .clickable(enabled = sourceBitmap != null) { showCropDialog = true },
-                            contentAlignment = overlayAlign
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawIntoCanvas { canvas ->
-                                    val dispBmp = if (gifFrames.isNotEmpty()) gifFrames.getOrNull(currentAnimFrame) ?: sourceBitmap else sourceBitmap
-                                    dispBmp?.let { bmp ->
-                                        val ratio = size.width / resolution.toFloat()
-                                        val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
-                                        val tx = (resolution - bmp.width * s) / 2f + panX
-                                        val ty = (resolution - bmp.height * s) / 2f + panY
-                                        val m = Matrix().apply { postScale(s * ratio, s * ratio); postTranslate(tx * ratio, ty * ratio) }
-                                        canvas.nativeCanvas.drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
-                                    }
-                                    CyProtocol.drawDialOverlay(canvas.nativeCanvas, size.width, overlaySpec)
+                    Box(
+                        modifier = Modifier
+                            .size(210.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black)
+                            .border(3.5.dp, Color(0xFF4FC3F7), CircleShape)
+                            .clickable(enabled = sourceBitmap != null && gifFrames.isEmpty()) { showCropDialog = true },
+                        contentAlignment = overlayAlign
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawIntoCanvas { canvas ->
+                                val dispBmp = if (gifFrames.isNotEmpty()) gifFrames.getOrNull(currentAnimFrame) ?: sourceBitmap else sourceBitmap
+                                dispBmp?.let { bmp ->
+                                    val ratio = size.width / resolution.toFloat()
+                                    val s = maxOf(resolution.toFloat() / bmp.width, resolution.toFloat() / bmp.height) * zoom
+                                    val tx = (resolution - bmp.width * s) / 2f + panX
+                                    val ty = (resolution - bmp.height * s) / 2f + panY
+                                    val m = Matrix().apply { postScale(s * ratio, s * ratio); postTranslate(tx * ratio, ty * ratio) }
+                                    canvas.nativeCanvas.drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
                                 }
+                                CyProtocol.drawDialOverlay(canvas.nativeCanvas, size.width, overlaySpec)
                             }
-                            if (sourceBitmap == null) {
-                                Text("Tap '1. Pick Photo' below", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
+                        }
+                        if (sourceBitmap == null) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Filled.Wallpaper, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(36.dp))
+                                Text("Pick Photo or GIF", color = Color.Gray, fontSize = 12.sp)
                             }
+                        }
 
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                val tStr = modPreviewText(topMod)
-                                if (tStr.isNotEmpty()) Text(tStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "21:24",
-                                    color = modColor,
-                                    fontSize = when (theme) { 1 -> 34.sp; 2 -> 30.sp; else -> 32.sp },
-                                    fontWeight = if (theme == 3) FontWeight.Light else FontWeight.ExtraBold,
-                                    fontFamily = if (theme == 4) FontFamily.Monospace else FontFamily.Default
-                                )
-                                val bStr = modPreviewText(bottomMod)
-                                if (bStr.isNotEmpty()) Text(bStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                        // Live Complications Overlay
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            val tStr = modPreviewText(topMod)
+                            if (tStr.isNotEmpty()) Text(tStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "10:08",
+                                color = modColor,
+                                fontSize = when (theme) { 1 -> 34.sp; 2 -> 30.sp; else -> 32.sp },
+                                fontWeight = if (theme == 3) FontWeight.Light else FontWeight.ExtraBold,
+                                fontFamily = if (theme == 4) FontFamily.Monospace else FontFamily.Default
+                            )
+                            val bStr = modPreviewText(bottomMod)
+                            if (bStr.isNotEmpty()) Text(bStr, color = modColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
-                    if (sourceBitmap != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { showCropDialog = true }) { Text("Adjust Crop (Pan & Zoom)") }
-                            TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f; saveModulePrefs() }) { Text("Reset") }
-                        }
-                    }
-
+                    // Main Media Pickers
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { photoPicker.launch("image/*") }) { Text("1. Pick Photo") }
-                        OutlinedButton(onClick = { gifPicker.launch("image/gif") }) { Text("Pick GIF") }
-                        OutlinedButton(
-                            enabled = sourceBitmap != null,
-                            onClick = {
-                                val bmp = sourceBitmap ?: return@OutlinedButton
-                                saveModulePrefs()
-                                scope.launch {
-                                    localMsg = "Cropping & packing ${resolution}x$resolution ABM..."
+                        Button(onClick = { photoPicker.launch("image/*") }) { Text("📷 Photo") }
+                        OutlinedButton(onClick = { gifPicker.launch("image/gif") }) { Text("🎞️ GIF") }
+                        if (sourceBitmap != null && gifFrames.isEmpty()) {
+                            OutlinedButton(onClick = { showCropDialog = true }) { Text("✂️ Crop") }
+                        }
+                    }
+
+                    // Primary Flash Button
+                    Button(
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        enabled = sourceBitmap != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4FC3F7), contentColor = Color.Black),
+                        onClick = {
+                            val bmp = sourceBitmap ?: return@Button
+                            saveModulePrefs()
+                            scope.launch {
+                                if (gifFrames.isNotEmpty()) {
+                                    val useCount = minOf(gifMaxFrames, gifFrames.size)
+                                    val chosen = gifFrames.take(useCount)
+                                    localMsg = "Compiling native Clock55013_res (${chosen.size} frames)..."
+                                    val compiled = withContext(Dispatchers.IO) {
+                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs)
+                                    }
+                                    localMsg = "Pushing animated dial (${compiled.second.size / 1024} KB)..."
+                                    // 000DD6E5 tells watch loader it is an external flash dial!
+                                    ble.pushWatchFaceFiles(
+                                        listOf(compiled.first to compiled.second),
+                                        customDialPacket = CyProtocol.packSetCurrentDial("000DD6E5"),
+                                        refreshDials = true
+                                    )
+                                } else {
+                                    localMsg = "Packing ${resolution}x$resolution ABM..."
                                     val pair = withContext(Dispatchers.IO) {
                                         val croppedBg = CyProtocol.cropWithTransform(bmp, resolution, resolution, zoom, panX, panY, overlaySpec)
                                         val croppedThumb = Bitmap.createScaledBitmap(croppedBg, 300, 300, true)
                                         CyProtocol.buildAbmBinFromCropped(croppedThumb) to CyProtocol.buildAbmBinFromCropped(croppedBg)
                                     }
-                                    localMsg = "Uploading thumb (${pair.first.size / 1024} KB) + bg (${pair.second.size / 1024} KB)..."
+                                    localMsg = "Uploading to watch (${pair.second.size / 1024} KB)..."
                                     ble.pushWatchFaceFiles(
                                         listOf("user_clock_thumb.bin" to pair.first, "user_clock_bg.bin" to pair.second),
                                         customDialPacket = buildCustomPacket(changeBg = true)
                                     )
                                 }
                             }
-                        ) { Text("2. Upload Wallpaper") }
+                        }
+                    ) {
+                        Icon(Icons.Filled.FlashOn, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (gifFrames.isNotEmpty()) "Flash Animated Watch Face" else "Flash Wallpaper to Watch", fontWeight = FontWeight.Bold)
                     }
 
-                    Text("Resolution", fontSize = 12.sp, color = Color.Gray)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = resolution == 466, onClick = { resolution = 466 }, label = { Text("466×466") })
-                        FilterChip(selected = resolution == 454, onClick = { resolution = 454 }, label = { Text("454×454") })
-                    }
+                    if (localMsg.isNotEmpty()) Text(localMsg, fontSize = 12.sp, color = Color(0xFF81C784))
+                    if (pushStatus.isNotEmpty()) Text(pushStatus, fontSize = 12.sp, color = Color(0xFF4FC3F7))
+                    progress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) }
+                }
+            }
+        }
 
-                    Text("Style / Font (Theme)", fontSize = 12.sp, color = Color.Gray)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (0..4).forEach { i -> FilterChip(selected = theme == i, onClick = { theme = i; saveModulePrefs() }, label = { Text("Theme ${i + 1}") }) }
+        // GIF CONTROLS (Only visible if GIF loaded)
+        if (gifFrames.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("GIF Animation Speed & Frames", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C784))
+                        val useCount = minOf(gifMaxFrames, gifFrames.size)
+                        Text("Using $useCount/${gifFrames.size} frames • ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Frames: $useCount", fontSize = 12.sp)
+                            Slider(value = gifMaxFrames.toFloat(), onValueChange = { gifMaxFrames = it.toInt() }, valueRange = 2f..10f, modifier = Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${gifIntervalMs}ms", fontSize = 12.sp)
+                            Slider(value = gifIntervalMs.toFloat(), onValueChange = { gifIntervalMs = it.toInt() }, valueRange = 40f..300f, modifier = Modifier.weight(1f))
+                        }
                     }
+                }
+            }
+        }
 
-                    Text("Text Color", fontSize = 12.sp, color = Color.Gray)
+        // CUSTOMIZATION ACCORDIONS
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Watch Style & Colors", style = MaterialTheme.typography.titleMedium)
+
+                    Text("Text Color (7 Official Colors)", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         colorLabels.forEachIndexed { i, label ->
                             FilterChip(
                                 selected = colorIdx == i,
                                 onClick = { colorIdx = i; saveModulePrefs() },
-                                leadingIcon = {
-                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(previewColors[i]).border(1.dp, Color.Gray, CircleShape))
-                                },
+                                leadingIcon = { Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(previewColors[i]).border(1.dp, Color.Gray, CircleShape)) },
                                 label = { Text(label) }
                             )
                         }
                     }
 
-                    Text("Time Position", fontSize = 12.sp, color = Color.Gray)
+                    Text("Font Style (Theme 1–5)", fontSize = 12.sp, color = Color.Gray)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (0..4).forEach { i -> FilterChip(selected = theme == i, onClick = { theme = i; saveModulePrefs() }, label = { Text("Theme ${i + 1}") }) }
+                    }
+
+                    Text("Clock Position", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         posNames.forEachIndexed { i, label -> FilterChip(selected = timePos == i, onClick = { timePos = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
-                    Text("Top Module", fontSize = 12.sp, color = Color.Gray)
+                    Text("Top Complication", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         modNames.forEachIndexed { i, label -> FilterChip(selected = topMod == i, onClick = { topMod = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
-                    Text("Bottom Module", fontSize = 12.sp, color = Color.Gray)
+                    Text("Bottom Complication", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         modNames.forEachIndexed { i, label -> FilterChip(selected = bottomMod == i, onClick = { bottomMod = i; saveModulePrefs() }, label = { Text(label) }) }
                     }
 
-                    OutlinedButton(onClick = { saveModulePrefs(); ble.sendNormal(buildCustomPacket(changeBg = false)) }) {
-                        Text("Apply Modules Only (No Re-Upload)")
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { saveModulePrefs(); ble.sendNormal(buildCustomPacket(changeBg = false)) }
+                    ) {
+                        Text("Apply Complications Only (No Re-Upload)")
                     }
+                }
+            }
+        }
 
-                    if (gifFrames.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text("Animated GIF Watch Face Studio", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C784))
-                        val useCount = minOf(gifMaxFrames, gifFrames.size)
-                        Text("Using $useCount/${gifFrames.size} frames • ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Frames: $useCount", fontSize = 12.sp)
-                            Slider(
-                                value = gifMaxFrames.toFloat(),
-                                onValueChange = { gifMaxFrames = it.toInt() },
-                                valueRange = 2f..10f,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("${gifIntervalMs}ms", fontSize = 12.sp)
-                            Slider(
-                                value = gifIntervalMs.toFloat(),
-                                onValueChange = { gifIntervalMs = it.toInt() },
-                                valueRange = 40f..300f,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Button(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val chosen = gifFrames.take(useCount)
-                                scope.launch {
-                                    localMsg = "Compiling Clock55013_res (${chosen.size} frames)..."
-                                    val compiled = withContext(Dispatchers.IO) {
-                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs)
-                                    }
-                                    localMsg = "Pushing animated dial ${compiled.first} (${compiled.second.size / 1024} KB)..."
-                                    ble.pushWatchFaceFiles(
-                                        listOf(compiled.first to compiled.second),
-                                        customDialPacket = CyProtocol.packSetCurrentDial("800DD6E5"),
-                                        refreshDials = true
-                                    )
-                                }
-                            }
-                        ) {
-                            Text("⚡ Compile & Flash Animated Watch Face")
-                        }
-                    }
+        // STUDIO OVERLAYS (Bake into Image)
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Studio Overlays (Bake into Wallpaper)", style = MaterialTheme.typography.titleMedium, color = Color(0xFF4FC3F7))
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text("Wallpaper Overlay Studio (Baked into Background)", style = MaterialTheme.typography.titleSmall, color = Color(0xFF4FC3F7))
-
-                    Text("Bezel Style", fontSize = 12.sp, color = Color.Gray)
+                    Text("Bezel Ring Style", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("None", "Ring", "Ticks", "Ring + Ticks").forEachIndexed { i, lbl ->
                             FilterChip(selected = ringStyle == i, onClick = { ringStyle = i; saveModulePrefs() }, label = { Text(lbl) })
                         }
                     }
 
-                    Text("Overlay Color (12 Colors)", fontSize = 12.sp, color = Color.Gray)
+                    Text("Overlay Color (12 Shades)", fontSize = 12.sp, color = Color.Gray)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ovColorList.forEachIndexed { i, (lbl, col) ->
                             FilterChip(
@@ -1152,81 +1161,41 @@ fun DialsTab(ble: WatchBleManager) {
                         }
                     }
 
-                    Text("Overlay Font", fontSize = 12.sp, color = Color.Gray)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Bold", "Serif", "Mono", "Light", "Italic").forEachIndexed { i, lbl ->
-                            FilterChip(selected = fontStyle == i, onClick = { fontStyle = i; saveModulePrefs() }, label = { Text(lbl) })
-                        }
-                    }
-
                     OutlinedTextField(
                         value = customOvText,
-                        onValueChange = { customOvText = it },
-                        label = { Text("Custom Dial Text / Quote / Name") },
+                        onValueChange = { customOvText = it; saveModulePrefs() },
+                        label = { Text("Custom Quote / Name") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
 
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0.26f to "Top", 0.78f to "Lower", 0.88f to "Bottom").forEach { (y, lbl) ->
-                            FilterChip(selected = textYFrac == y, onClick = { textYFrac = y; saveModulePrefs() }, label = { Text("Text: $lbl") })
-                        }
-                    }
-
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
-                            Text("Weather Badge ($weatherBadgeText)", fontSize = 13.sp)
-                            Text("Re-upload wallpaper to refresh baked badge", fontSize = 10.sp, color = Color.Gray)
+                            Text("Weather Snapshot Badge ($weatherBadgeText)", fontSize = 13.sp)
+                            Text("Bakes latest weather on dial", fontSize = 11.sp, color = Color.Gray)
                         }
                         Switch(checked = showWeatherBadge, onCheckedChange = { showWeatherBadge = it; saveModulePrefs() })
                     }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Test Extra Firmware IDs (0x66)", fontSize = 13.sp)
-                        Switch(checked = experimentalIds, onCheckedChange = { experimentalIds = it })
-                    }
-                    if (experimentalIds) {
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { theme = (theme + 1) % 13 }) { Text("Theme=$theme +") }
-                            OutlinedButton(onClick = { colorIdx = (colorIdx + 1) % 16 }) { Text("Color=$colorIdx +") }
-                            OutlinedButton(onClick = { topMod = (topMod + 1) % 13 }) { Text("Top=$topMod +") }
-                            OutlinedButton(onClick = { bottomMod = (bottomMod + 1) % 13 }) { Text("Bot=$bottomMod +") }
-                        }
-                    }
                 }
             }
         }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Push Watch Face Binary (.bin / Clock*)", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(value = customBinName, onValueChange = { customBinName = it }, label = { Text("Watch Filename (no .bin)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedButton(onClick = { binPicker.launch("*/*") }) { Text("Pick .bin Watch Face & Upload") }
-                }
-            }
-        }
-
-        if (localMsg.isNotEmpty()) item { Text(localMsg, fontSize = 13.sp) }
-        if (pushStatus.isNotEmpty()) item { Text(pushStatus, fontSize = 13.sp, color = Color(0xFF81C784)) }
-        progress?.let { p -> item { LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) } }
-
+        // INSTALLED WATCH FACES
         if (dialList.isNotEmpty()) {
-            item { Text("Installed Watch Faces (Active: $currentDial)", style = MaterialTheme.typography.titleSmall) }
+            item { Text("Installed Dials (Active: $currentDial)", style = MaterialTheme.typography.titleSmall) }
             items(dialList.take(25)) { dialId ->
-                Card(modifier = Modifier.fillMaxWidth().clickable { ble.sendNormal(CyProtocol.packSetCurrentDial(dialId)) }) {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).clickable { ble.sendNormal(CyProtocol.packSetCurrentDial(dialId)) }) {
                             Text(dialId, fontFamily = FontFamily.Monospace, fontWeight = if (dialId == currentDial) FontWeight.Bold else FontWeight.Normal)
-                            Text(if (dialId == currentDial) "Active" else "Tap card to apply", color = if (dialId == currentDial) Color(0xFF81C784) else Color(0xFF4FC3F7), fontSize = 11.sp)
+                            Text(if (dialId == currentDial) "Active on watch" else "Tap to switch", color = if (dialId == currentDial) Color(0xFF81C784) else Color(0xFF4FC3F7), fontSize = 11.sp)
                         }
                         IconButton(onClick = {
                             ble.sendNormal(CyProtocol.packDeleteDial(dialId))
-                            // Refresh dial list after deleting
                             ble.sendNormal(CyProtocol.packGetAllDials())
                         }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Delete Dial", tint = Color(0xFFEF5350))
@@ -1237,17 +1206,16 @@ fun DialsTab(ble: WatchBleManager) {
         }
     }
 
-
     if (showCropDialog && sourceBitmap != null) {
         val bmp = sourceBitmap!!
         AlertDialog(
             onDismissRequest = { saveModulePrefs(); showCropDialog = false },
-            title = { Text("Drag to Pan • Pinch or Slide to Zoom") },
+            title = { Text("Frame Wallpaper (Drag & Pinch)") },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         modifier = Modifier
-                            .size(250.dp)
+                            .size(240.dp)
                             .clip(CircleShape)
                             .background(Color.Black)
                             .border(3.dp, Color(0xFF4FC3F7), CircleShape)
@@ -1286,12 +1254,8 @@ fun DialsTab(ble: WatchBleManager) {
                     }
                 }
             },
-            confirmButton = {
-                Button(onClick = { saveModulePrefs(); showCropDialog = false }) { Text("Done") }
-            },
-            dismissButton = {
-                TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f }) { Text("Reset") }
-            }
+            confirmButton = { Button(onClick = { saveModulePrefs(); showCropDialog = false }) { Text("Done") } },
+            dismissButton = { TextButton(onClick = { zoom = 1f; panX = 0f; panY = 0f }) { Text("Reset") } }
         )
     }
 }
@@ -1331,8 +1295,7 @@ fun SettingsTab(ble: WatchBleManager) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
 
-    var repoInput by remember { mutableStateOf(prefs.getString("gh_repo", "") ?: "") }
-    var tokenInput by remember { mutableStateOf(prefs.getString("gh_token", "") ?: "") }
+    val fixedRepo = "carbs2840/BoltSync"
     var updateStatus by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_RUN})") }
     var latestRelease by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
     var updateAvailable by remember { mutableStateOf(false) }
@@ -1381,21 +1344,18 @@ fun SettingsTab(ble: WatchBleManager) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("BoltSync App Update", style = MaterialTheme.typography.titleMedium)
+                    Text("BoltSync In-App Update", style = MaterialTheme.typography.titleMedium)
+                    Text("Repository: $fixedRepo", fontSize = 12.sp, color = Color(0xFF81C784))
                     Text(updateStatus, fontSize = 13.sp, color = if (updateAvailable) Color(0xFF81C784) else Color(0xFF4FC3F7))
-
-                    OutlinedTextField(value = repoInput, onValueChange = { repoInput = it }, label = { Text("GitHub Repo (e.g. username/BoltSync)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = tokenInput, onValueChange = { tokenInput = it }, label = { Text("GitHub Token (blank if Public)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            enabled = !isBusy && repoInput.contains("/"),
+                            enabled = !isBusy,
                             onClick = {
-                                prefs.edit().putString("gh_repo", repoInput.trim()).putString("gh_token", tokenInput.trim()).apply()
                                 scope.launch {
                                     isBusy = true; updateAvailable = false; updateStatus = "Checking GitHub Releases..."
                                     try {
-                                        val rel = UpdateChecker.fetchLatestRelease(repoInput, tokenInput.ifBlank { null })
+                                        val rel = UpdateChecker.fetchLatestRelease(fixedRepo, null)
                                         latestRelease = rel
                                         val newer = isRemoteNewer(rel.tagName)
                                         updateAvailable = newer
@@ -1416,7 +1376,7 @@ fun SettingsTab(ble: WatchBleManager) {
                                         isBusy = true; downloadProgress = 0f; updateStatus = "Downloading ${rel.apkFileName}..."
                                         try {
                                             val dest = File(context.cacheDir, rel.apkFileName)
-                                            UpdateChecker.downloadApk(rel, dest, tokenInput.ifBlank { null }) { p -> downloadProgress = p }
+                                            UpdateChecker.downloadApk(rel, dest, null) { p -> downloadProgress = p }
                                             updateStatus = "Downloaded! Launching installer..."
                                             installApk(dest)
                                         } catch (e: Exception) {
@@ -1436,7 +1396,7 @@ fun SettingsTab(ble: WatchBleManager) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Watch Firmware", style = MaterialTheme.typography.titleMedium)
+                    Text("Watch Firmware Info", style = MaterialTheme.typography.titleMedium)
                     Text("Status: ${if (isConnected) "Connected" else "Not connected"}", fontSize = 13.sp)
                     if (modelNumber.isNotEmpty()) Text("Model: $modelNumber", fontSize = 13.sp)
                     if (firmware.isNotEmpty()) Text("Firmware: $firmware", fontSize = 13.sp, color = Color(0xFF81C784))
@@ -1444,8 +1404,18 @@ fun SettingsTab(ble: WatchBleManager) {
                     if (softwareRev.isNotEmpty()) Text("Software: $softwareRev", fontSize = 13.sp)
                     if (watchSpecs.isNotEmpty()) Text(watchSpecs, fontSize = 13.sp, color = Color(0xFF4FC3F7))
 
-                    Button(enabled = isConnected, onClick = { ble.refreshWatchFirmwareInfo() }) { Text("Check Watch Firmware") }
-                    Text("Fire-Boltt's official OTA server is offline and no standalone OTA binaries exist publicly. Flashing unverified firmware files is disabled to protect your watch from bricking.", fontSize = 11.sp, color = Color.Gray)
+                    Button(enabled = isConnected, onClick = { ble.refreshWatchFirmwareInfo() }) { Text("Refresh Watch Specs") }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("About BoltSync", style = MaterialTheme.typography.titleMedium)
+                    Text("Developed with ❤️ by Suhas Reddy", fontSize = 13.sp, color = Color(0xFF4FC3F7), fontWeight = FontWeight.Bold)
+                    Text("Open Source Smartwatch Companion for Fire-Boltt Invincible Plus", fontSize = 11.sp, color = Color.Gray)
+                    Text("github.com/$fixedRepo", fontSize = 11.sp, color = Color(0xFF81C784))
                 }
             }
         }
