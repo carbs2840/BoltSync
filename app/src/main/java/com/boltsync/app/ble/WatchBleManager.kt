@@ -340,6 +340,10 @@ class WatchBleManager private constructor(private val context: Context) {
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     _isConnected.value = false
                     _connState.value = "Disconnected ($status)"
+                    if (isPushingDial) {
+                        _pushStatus.value = "Upload stopped: disconnected ($status)"
+                        _pushProgress.value = null
+                    }
                     resetDialPushState()
                     healthQueue.clear()
                     activeHealthStep = null
@@ -399,7 +403,7 @@ class WatchBleManager private constructor(private val context: Context) {
                 if (isPushingDial && !waitingForInitAck && !waitingForVerify &&
                     characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()
                 ) {
-                    mainHandler.postDelayed({ sendNextDialChunk() }, 15L)
+                    mainHandler.postDelayed({ sendNextDialChunk() }, 6L)
                 } else {
                     drainWriteQueue()
                 }
@@ -482,11 +486,19 @@ class WatchBleManager private constructor(private val context: Context) {
             writeQueue.poll()
         } else {
             isWriting = false
-            if (op.retries < 5) {
+            if (op.retries < 10) {
                 op.retries++
-                mainHandler.postDelayed({ drainWriteQueue() }, 35L)
+                mainHandler.postDelayed({ drainWriteQueue() }, 40L)
             } else {
-                writeQueue.poll(); log("Write failed after retries"); drainWriteQueue()
+                writeQueue.poll()
+                log("Write failed after retries")
+                if (isPushingDial) {
+                    resetDialPushState()
+                    _pushStatus.value = "Upload failed (BLE write busy — try fewer frames)"
+                    _pushProgress.value = null
+                } else {
+                    drainWriteQueue()
+                }
             }
         }
     }

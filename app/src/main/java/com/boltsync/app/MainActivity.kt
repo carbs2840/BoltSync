@@ -757,7 +757,8 @@ fun DialsTab(ble: WatchBleManager) {
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var gifFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var gifIntervalMs by remember { mutableIntStateOf(100) }
+    var gifIntervalMs by remember { mutableIntStateOf(120) }
+    var gifMaxFrames by remember { mutableIntStateOf(5) }
     var currentAnimFrame by remember { mutableIntStateOf(0) }
     var isAnimPlaying by remember { mutableStateOf(true) }
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
@@ -1087,7 +1088,17 @@ fun DialsTab(ble: WatchBleManager) {
                     if (gifFrames.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text("Animated GIF Watch Face Studio", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C784))
-                        Text("Frames loaded: ${gifFrames.size} • Speed: ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
+                        val useCount = minOf(gifMaxFrames, gifFrames.size)
+                        Text("Using $useCount/${gifFrames.size} frames • ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Frames: $useCount", fontSize = 12.sp)
+                            Slider(
+                                value = gifMaxFrames.toFloat(),
+                                onValueChange = { gifMaxFrames = it.toInt() },
+                                valueRange = 2f..10f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${gifIntervalMs}ms", fontSize = 12.sp)
                             Slider(
@@ -1100,10 +1111,11 @@ fun DialsTab(ble: WatchBleManager) {
                         Button(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
+                                val chosen = gifFrames.take(useCount)
                                 scope.launch {
-                                    localMsg = "Compiling native Clock55013_res (${gifFrames.size} frames)..."
+                                    localMsg = "Compiling Clock55013_res (${chosen.size} frames)..."
                                     val compiled = withContext(Dispatchers.IO) {
-                                        CyProtocol.buildNativeAnimatedClockBin(gifFrames, gifIntervalMs)
+                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs)
                                     }
                                     localMsg = "Pushing animated dial ${compiled.first} (${compiled.second.size / 1024} KB)..."
                                     ble.pushWatchFaceFiles(
