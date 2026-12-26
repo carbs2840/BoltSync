@@ -1,0 +1,33 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0E1116"
+        android:pathData="M0,0h108v108h-108z"/>
+    <!-- Outer Watch Bezel -->
+    <path
+        android:strokeColor="#171C24"
+        android:strokeWidth="5"
+        android:fillColor="#0A0D12"
+        android:pathData="M54,54m-44,0a44,44 0,1 1,88 0a44,44 0,1 1,-88 0"/>
+    <!-- Bezel Ring Accent -->
+    <path
+        android:strokeColor="#4FC3F7"
+        android:strokeWidth="2.5"
+        android:pathData="M54,54m-38,0a38,38 0,1 1,76 0a38,38 0,1 1,-76 0"/>
+    <!-- Tick Marks -->
+    <path
+        android:strokeColor="#81C784"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M54,19v5 M54,84v5 M19,54h5 M84,54h5"/>
+    <!-- Glowing Lightning Bolt -->
+    <path
+        android:fillColor="#4FC3F7"
+        android:pathData="M56,26 L36,54 L52,54 L48,82 L72,50 L54,50 Z"/>
+    <path
+        android:fillColor="#81C784"
+        android:pathData="M54,34 L40,53 L51,53 L48,72 L64,50 L53,50 Z"/>
+</vector>

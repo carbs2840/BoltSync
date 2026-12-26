@@ -948,7 +948,6 @@ fun DialsTab(ble: WatchBleManager) {
                 ) {
                     Text("Watch Face Studio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
-                    // Centered circular watch face display
                     val modColor = previewColors.getOrElse(colorIdx) { Color.White }
                     val overlayAlign = when (timePos) {
                         1 -> Alignment.TopCenter
@@ -1008,11 +1007,11 @@ fun DialsTab(ble: WatchBleManager) {
                     }
 
                     // Main Media Pickers
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { photoPicker.launch("image/*") }) { Text("📷 Photo") }
-                        OutlinedButton(onClick = { gifPicker.launch("image/gif") }) { Text("🎞️ GIF") }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(modifier = Modifier.weight(1f), onClick = { photoPicker.launch("image/*") }) { Text("📷 Photo") }
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = { gifPicker.launch("image/gif") }) { Text("🎞️ GIF") }
                         if (sourceBitmap != null && gifFrames.isEmpty()) {
-                            OutlinedButton(onClick = { showCropDialog = true }) { Text("✂️ Crop") }
+                            OutlinedButton(modifier = Modifier.weight(1f), onClick = { showCropDialog = true }) { Text("✂️ Crop") }
                         }
                     }
 
