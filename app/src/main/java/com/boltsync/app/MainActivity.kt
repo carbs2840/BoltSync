@@ -877,25 +877,27 @@ fun DialsTab(ble: WatchBleManager) {
         scope.launch {
             localMsg = "Extracting GIF frames..."
             val frames = withContext(Dispatchers.IO) {
+                val list = mutableListOf<Bitmap>()
+                var gif: pl.droidsonroids.gif.GifDrawable? = null
                 try {
-                    val list = mutableListOf<Bitmap>()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val source = ImageDecoder.createSource(context.contentResolver, uri)
-                        val drawable = ImageDecoder.decodeDrawable(source)
-                        // Sample multiple frames if animated
-                        val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                            decoder.isMutableRequired = true
-                        }
-                        list.add(bmp)
-                    } else {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            BitmapFactory.decodeStream(stream)?.let { list.add(it) }
-                        }
+                    gif = pl.droidsonroids.gif.GifDrawable(context.contentResolver, uri)
+                    val total = gif.numberOfFrames.coerceAtLeast(1)
+                    val maxFrames = 10
+                    val step = if (total > maxFrames) total.toFloat() / maxFrames else 1f
+                    var i = 0
+                    while (i < maxFrames && (i * step).toInt() < total) {
+                        val idx = (i * step).toInt()
+                        val raw = gif.seekToFrameAndGet(idx)
+                        list.add(raw.copy(Bitmap.Config.ARGB_8888, false))
+                        if (total == 1) break
+                        i++
                     }
-                    list
                 } catch (e: Exception) {
-                    emptyList()
+                    e.printStackTrace()
+                } finally {
+                    gif?.recycle()
                 }
+                list
             }
             if (frames.isEmpty()) {
                 localMsg = "Failed to decode GIF"
@@ -903,7 +905,7 @@ fun DialsTab(ble: WatchBleManager) {
                 gifFrames = frames
                 sourceBitmap = frames.first()
                 currentAnimFrame = 0
-                localMsg = "Loaded ${frames.size} frame(s)! Adjust speed and tap 'Flash Animated Watch Face'."
+                localMsg = "Loaded ${frames.size} animated frame(s)! Adjust speed & tap Flash."
             }
         }
     }
@@ -1104,7 +1106,11 @@ fun DialsTab(ble: WatchBleManager) {
                                         CyProtocol.buildNativeAnimatedClockBin(gifFrames, gifIntervalMs)
                                     }
                                     localMsg = "Pushing animated dial ${compiled.first} (${compiled.second.size / 1024} KB)..."
-                                    ble.pushWatchFaceFiles(listOf(compiled.first to compiled.second), refreshDials = true)
+                                    ble.pushWatchFaceFiles(
+                                        listOf(compiled.first to compiled.second),
+                                        customDialPacket = CyProtocol.packSetCurrentDial("800DD6E5"),
+                                        refreshDials = true
+                                    )
                                 }
                             }
                         ) {

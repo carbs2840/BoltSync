@@ -303,7 +303,7 @@ object CyProtocol {
             frameOffsets.add(off to len)
         }
         val imgBytes = imgBlock.toByteArray()
-        val imgStartAddr = 12 // header is 12 bytes
+        val imgStartAddr = 20 // 12-byte main header + 8-byte thumb ptr at bytes 12..19
         val imgLength = imgBytes.size
         val infoStartAddr = imgStartAddr + imgLength
 
@@ -326,7 +326,7 @@ object CyProtocol {
         writeU32(frameOffsets.size) // num frames
 
         for ((offInImg, len) in frameOffsets) {
-            writeU32(imgStartAddr + offInImg) // absolute file offset to frame ABM
+            writeU32(offInImg) // 0-based relative to res_data (img_start_addr)
             writeU32(len) // length of frame ABM
         }
 
@@ -344,6 +344,8 @@ object CyProtocol {
         writeHeaderU32(imgStartAddr)
         writeHeaderU32(imgLength)
         writeHeaderU32(infoStartAddr)
+        writeHeaderU32(imgStartAddr + thumbOffsetInImg) // byte 12..15: absolute thumb offset
+        writeHeaderU32(thumbLen) // byte 16..19: thumb length
         fileOut.write(imgBytes)
         fileOut.write(infoBytes)
 

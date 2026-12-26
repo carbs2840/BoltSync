@@ -14,8 +14,8 @@ android {
         applicationId = "com.boltsync.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 16 + buildRun
-        versionName = "3.5"
+        versionCode = 17 + buildRun
+        versionName = "3.6"
         buildConfigField("int", "BUILD_RUN", buildRun.toString())
     }
 
@@ -54,6 +54,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("pl.droidsonroids.gif:android-gif-drawable:1.2.29")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
     implementation("androidx.compose.ui:ui")
