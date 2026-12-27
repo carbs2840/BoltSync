@@ -317,8 +317,8 @@ object CyProtocol {
         }
 
         // Layer 0: Animated GIF Layer (DATA_TYPE_ANIMAL_COUNTER = 52)
-        writeU32(0) // drawType = 0 (DRAW_TYPE_DEFAULT)
-        writeU32(52) // dataType = 52 (DATA_TYPE_ANIMAL_COUNTER)
+        writeU32(0) // drawType = 0
+        writeU32(52) // dataType = 52
         writeU32(intervalMs) // interval in ms
         writeU32(0) // alignType = 0
         writeU32(0) // x = 0
