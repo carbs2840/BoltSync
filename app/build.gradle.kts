@@ -31,7 +31,15 @@ android {
         }
     }
 
-    buildTypes {
+    android { 
+    bundle { 
+        language { enableSplit = false } 
+        density { enableSplit = false } 
+        abi { enableSplit = false } 
+    } 
+}
+
+buildTypes {
         release {
             isMinifyEnabled = false
         }
