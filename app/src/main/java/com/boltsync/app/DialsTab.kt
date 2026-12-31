@@ -69,8 +69,8 @@ fun DialsTab(ble: WatchBleManager) {
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var gifFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var gifIntervalMs by remember { mutableIntStateOf(120) }
-    var gifMaxFrames by remember { mutableIntStateOf(5) }
+    var gifIntervalMs by remember { mutableIntStateOf(200) }
+    var gifMaxFrames by remember { mutableIntStateOf(10) }
     var currentAnimFrame by remember { mutableIntStateOf(0) }
 
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
@@ -200,7 +200,7 @@ fun DialsTab(ble: WatchBleManager) {
                 try {
                     gif = GifDrawable(context.contentResolver, uri)
                     val total = gif.numberOfFrames.coerceAtLeast(1)
-                    val maxFrames = 10
+                    val maxFrames = 24
                     val step = if (total > maxFrames) total.toFloat() / maxFrames else 1f
                     var i = 0
                     while (i < maxFrames && (i * step).toInt() < total) {
@@ -321,7 +321,7 @@ fun DialsTab(ble: WatchBleManager) {
                                     val chosen = gifFrames.take(useCount)
                                     localMsg = "Compiling native Clock55013_res (${chosen.size} frames)..."
                                     val compiled = withContext(Dispatchers.IO) {
-                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs)
+                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs, resolution = resolution)
                                     }
                                     localMsg = "Pushing animated dial (${compiled.second.size / 1024} KB)..."
                                     ble.pushWatchFaceFiles(
@@ -366,11 +366,11 @@ fun DialsTab(ble: WatchBleManager) {
                         Text("Using $useCount/${gifFrames.size} frames • ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Frames: $useCount", fontSize = 12.sp)
-                            Slider(value = gifMaxFrames.toFloat(), onValueChange = { gifMaxFrames = it.toInt() }, valueRange = 2f..10f, modifier = Modifier.weight(1f))
+                            Slider(value = gifMaxFrames.toFloat(), onValueChange = { gifMaxFrames = it.toInt() }, valueRange = 2f..24f, modifier = Modifier.weight(1f))
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${gifIntervalMs}ms", fontSize = 12.sp)
-                            Slider(value = gifIntervalMs.toFloat(), onValueChange = { gifIntervalMs = it.toInt() }, valueRange = 40f..300f, modifier = Modifier.weight(1f))
+                            Slider(value = gifIntervalMs.toFloat(), onValueChange = { gifIntervalMs = it.toInt() }, valueRange = 200f..1000f, modifier = Modifier.weight(1f))
                         }
                     }
                 }

@@ -272,81 +272,67 @@ object CyProtocol {
 
     fun buildNativeAnimatedClockBin(
         frames: List<Bitmap>,
-        intervalMs: Int = 100,
-        thumb: Bitmap? = null
+        intervalMs: Int = 200,
+        thumb: Bitmap? = null,
+        resolution: Int = 466
     ): Pair<String, ByteArray> {
-        val clockId = 55013 // 0xD6E5
+        val clockId = 55013 // 0xD6E5 -> /0:/custom/Clock55013_res
         val resName = "Clock${clockId}_res"
+        val safeIntervalMs = intervalMs.coerceAtLeast(200)
 
-        // 1. Build Thumb ABM (300x300)
-        val firstFrame = frames.firstOrNull() ?: Bitmap.createBitmap(466, 466, Bitmap.Config.ARGB_8888)
+        val firstFrame = frames.firstOrNull() ?: Bitmap.createBitmap(resolution, resolution, Bitmap.Config.ARGB_8888)
         val thumbBmp = thumb ?: cropWithTransform(firstFrame, 300, 300)
         val thumbAbm = buildAbmBinFromCropped(thumbBmp)
 
-        // 2. Build all animated frame ABM blobs (466x466)
         val frameAbms = frames.map { frame ->
-            val cropped = if (frame.width == 466 && frame.height == 466) frame else cropWithTransform(frame, 466, 466)
+            val cropped = if (frame.width == resolution && frame.height == resolution) frame else cropWithTransform(frame, resolution, resolution)
             buildAbmBinFromCropped(cropped)
         }
 
-        // 3. Assemble Image Block (Thumb + Frames)
-        val imgBlock = ByteArrayOutputStream()
-        val thumbOffsetInImg = 0
+        val thumbStart = 0x20
         val thumbLen = thumbAbm.size
-        imgBlock.write(thumbAbm)
 
-        val frameOffsets = mutableListOf<Pair<Int, Int>>() // Pair(offsetInImgBlock, length)
+        var cursor = thumbStart + thumbLen
+        val frameOffsets = mutableListOf<Pair<Int, Int>>()
         for (fAbm in frameAbms) {
-            val off = imgBlock.size()
-            val len = fAbm.size
-            imgBlock.write(fAbm)
-            frameOffsets.add(off to len)
+            frameOffsets.add(cursor to fAbm.size)
+            cursor += fAbm.size
         }
-        val imgBytes = imgBlock.toByteArray()
-        val imgStartAddr = 20 // 12-byte main header + 8-byte thumb ptr at bytes 12..19
-        val imgLength = imgBytes.size
-        val infoStartAddr = imgStartAddr + imgLength
+        val infoStartAddr = cursor
 
-        // 4. Build Info/Layer Block
-        val infoBlock = ByteArrayOutputStream()
-        fun writeU32(v: Int) {
-            infoBlock.write(v and 0xFF)
-            infoBlock.write((v ushr 8) and 0xFF)
-            infoBlock.write((v ushr 16) and 0xFF)
-            infoBlock.write((v ushr 24) and 0xFF)
+        val infoBlock = ByteArrayOutputStream(28 + frameOffsets.size * 8)
+        fun writeU32BE(out: ByteArrayOutputStream, v: Int) {
+            out.write((v ushr 24) and 0xFF)
+            out.write((v ushr 16) and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+            out.write(v and 0xFF)
         }
 
-        // Layer 0: Animated GIF Layer (DATA_TYPE_ANIMAL_COUNTER = 52)
-        writeU32(0) // drawType = 0
-        writeU32(52) // dataType = 52
-        writeU32(intervalMs) // interval in ms
-        writeU32(0) // alignType = 0
-        writeU32(0) // x = 0
-        writeU32(0) // y = 0
-        writeU32(frameOffsets.size) // num frames
+        // Layer 0: drawType = 20 (streaming), dataType = 52 (DATA_TYPE_ANIMAL_COUNTER)
+        writeU32BE(infoBlock, 20)
+        writeU32BE(infoBlock, 52)
+        writeU32BE(infoBlock, safeIntervalMs)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, frameOffsets.size)
 
-        for ((offInImg, len) in frameOffsets) {
-            writeU32(offInImg) // 0-based relative to res_data (img_start_addr)
-            writeU32(len) // length of frame ABM
+        for ((absOff, len) in frameOffsets) {
+            writeU32BE(infoBlock, absOff)
+            writeU32BE(infoBlock, len)
         }
 
         val infoBytes = infoBlock.toByteArray()
-
-        // 5. Build Complete File: 12-byte Header + Image Block + Info Block
-        val fileOut = ByteArrayOutputStream(12 + imgBytes.size + infoBytes.size)
-        fun writeHeaderU32(v: Int) {
-            fileOut.write(v and 0xFF)
-            fileOut.write((v ushr 8) and 0xFF)
-            fileOut.write((v ushr 16) and 0xFF)
-            fileOut.write((v ushr 24) and 0xFF)
-        }
-
-        writeHeaderU32(imgStartAddr)
-        writeHeaderU32(imgLength)
-        writeHeaderU32(infoStartAddr)
-        writeHeaderU32(imgStartAddr + thumbOffsetInImg) // byte 12..15: absolute thumb offset
-        writeHeaderU32(thumbLen) // byte 16..19: thumb length
-        fileOut.write(imgBytes)
+        val fileOut = ByteArrayOutputStream(infoStartAddr + infoBytes.size)
+        fileOut.write("Sb@*O2GG".toByteArray(Charsets.US_ASCII))
+        writeU32BE(fileOut, 0x000D0000 or (clockId and 0xFFFF))
+        writeU32BE(fileOut, thumbStart)
+        writeU32BE(fileOut, thumbLen)
+        writeU32BE(fileOut, 0)
+        writeU32BE(fileOut, 0)
+        writeU32BE(fileOut, infoStartAddr)
+        fileOut.write(thumbAbm)
+        for (fAbm in frameAbms) fileOut.write(fAbm)
         fileOut.write(infoBytes)
 
         return resName to fileOut.toByteArray()
