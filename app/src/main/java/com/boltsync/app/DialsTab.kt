@@ -319,14 +319,14 @@ fun DialsTab(ble: WatchBleManager) {
                                 if (gifFrames.isNotEmpty()) {
                                     val useCount = minOf(gifMaxFrames, gifFrames.size)
                                     val chosen = gifFrames.take(useCount)
-                                    localMsg = "Compiling native Clock55013_res (${chosen.size} frames)..."
+                                    localMsg = "Compiling native Clock10000_res (${chosen.size} frames)..."
                                     val compiled = withContext(Dispatchers.IO) {
                                         CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs, resolution = resolution)
                                     }
                                     localMsg = "Pushing animated dial (${compiled.second.size / 1024} KB)..."
                                     ble.pushWatchFaceFiles(
                                         listOf(compiled.first to compiled.second),
-                                        customDialPacket = CyProtocol.packSetCurrentDial("000DD6E5"),
+                                        customDialPacket = CyProtocol.packSetCurrentDial("000D2710"),
                                         refreshDials = true
                                     )
                                 } else {

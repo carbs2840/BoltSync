@@ -276,7 +276,7 @@ object CyProtocol {
         thumb: Bitmap? = null,
         resolution: Int = 466
     ): Pair<String, ByteArray> {
-        val clockId = 55013 // 0xD6E5 -> /0:/custom/Clock55013_res
+        val clockId = 10000 // 0x2710 <= 49999 -> /1:/res/Clock10000_res
         val resName = "Clock${clockId}_res"
         val safeIntervalMs = intervalMs.coerceAtLeast(200)
 
