@@ -303,19 +303,6 @@ object CyProtocol {
     private fun renderClockGlyph(text: String, w: Int, h: Int, colorArgb: Int, theme: Int): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        if (text == ":") {
-            val r = (w * 0.22f).coerceAtLeast(3.5f)
-            val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC000000.toInt() }
-            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorArgb }
-            val cy1 = h * 0.34f
-            val cy2 = h * 0.66f
-            val cx = w / 2f
-            canvas.drawCircle(cx, cy1 + r * 0.3f, r * 1.15f, shadow)
-            canvas.drawCircle(cx, cy2 + r * 0.3f, r * 1.15f, shadow)
-            canvas.drawCircle(cx, cy1, r, dot)
-            canvas.drawCircle(cx, cy2, r, dot)
-            return bmp
-        }
         val tf = when (theme) {
             1 -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
             2 -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
