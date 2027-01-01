@@ -403,7 +403,7 @@ class WatchBleManager private constructor(private val context: Context) {
                 if (isPushingDial && !waitingForInitAck && !waitingForVerify &&
                     characteristic.uuid == CyProtocol.CHAR_FILE_WRITE && writeQueue.isEmpty()
                 ) {
-                    mainHandler.postDelayed({ sendNextDialChunk() }, 6L)
+                    sendNextDialChunk()
                 } else {
                     drainWriteQueue()
                 }

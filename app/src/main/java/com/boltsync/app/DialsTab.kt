@@ -71,6 +71,7 @@ fun DialsTab(ble: WatchBleManager) {
     var gifFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var gifIntervalMs by remember { mutableIntStateOf(200) }
     var gifMaxFrames by remember { mutableIntStateOf(10) }
+    var gifFastSize by remember { mutableStateOf(true) }
     var currentAnimFrame by remember { mutableIntStateOf(0) }
 
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }
@@ -321,7 +322,7 @@ fun DialsTab(ble: WatchBleManager) {
                                     val chosen = gifFrames.take(useCount)
                                     localMsg = "Compiling native Clock10000_res (${chosen.size} frames)..."
                                     val compiled = withContext(Dispatchers.IO) {
-                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs, resolution = resolution)
+                                        CyProtocol.buildNativeAnimatedClockBin(chosen, gifIntervalMs, resolution = resolution, animSize = if (gifFastSize) 320 else resolution, timeColor = previewColors.getOrElse(colorIdx) { Color.White }.toArgb(), timeTheme = theme, timePos = timePos)
                                     }
                                     localMsg = "Pushing animated dial (${compiled.second.size / 1024} KB)..."
                                     ble.pushWatchFaceFiles(
@@ -364,6 +365,10 @@ fun DialsTab(ble: WatchBleManager) {
                         Text("GIF Animation Speed & Frames", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C784))
                         val useCount = minOf(gifMaxFrames, gifFrames.size)
                         Text("Using $useCount/${gifFrames.size} frames • ${gifIntervalMs}ms/frame", fontSize = 12.sp, color = Color.Gray)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = gifFastSize, onClick = { gifFastSize = true }, label = { Text("320px (2x Faster)") })
+                            FilterChip(selected = !gifFastSize, onClick = { gifFastSize = false }, label = { Text("${resolution}px (Full)") })
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Frames: $useCount", fontSize = 12.sp)
                             Slider(value = gifMaxFrames.toFloat(), onValueChange = { gifMaxFrames = it.toInt() }, valueRange = 2f..24f, modifier = Modifier.weight(1f))
@@ -468,8 +473,21 @@ fun DialsTab(ble: WatchBleManager) {
         }
 
         if (dialList.isNotEmpty()) {
-            item { Text("Installed Dials (Active: $currentDial)", style = MaterialTheme.typography.titleSmall) }
-            items(dialList.take(25)) { dialId ->
+            val dupCounts = dialList.groupingBy { it }.eachCount()
+            val sortedDials = dialList.sortedWith(
+                compareByDescending<String> { (dupCounts[it] ?: 0) > 1 }
+                    .thenByDescending { !it.startsWith("800D", ignoreCase = true) }
+                    .thenByDescending { it == currentDial }
+            )
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Installed Dials (${dialList.size} • Active: $currentDial)", style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { ble.sendNormal(CyProtocol.packGetAllDials()) }) { Text("Refresh") }
+                }
+            }
+            items(sortedDials) { dialId ->
+                val isDup = (dupCounts[dialId] ?: 0) > 1
+                val isCustom = !dialId.startsWith("800D", ignoreCase = true)
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth(),
@@ -477,7 +495,16 @@ fun DialsTab(ble: WatchBleManager) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).clickable { ble.sendNormal(CyProtocol.packSetCurrentDial(dialId)) }) {
-                            Text(dialId, fontFamily = FontFamily.Monospace, fontWeight = if (dialId == currentDial) FontWeight.Bold else FontWeight.Normal)
+                            Text(
+                                buildString {
+                                    append(dialId)
+                                    if (isDup) append(" [DUPLICATE x${dupCounts[dialId]}]")
+                                    else if (isCustom) append(" [Custom]")
+                                },
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = if (dialId == currentDial || isDup || isCustom) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isDup) Color(0xFFFFB74D) else Color.Unspecified
+                            )
                             Text(if (dialId == currentDial) "Active on watch" else "Tap to switch", color = if (dialId == currentDial) Color(0xFF81C784) else Color(0xFF4FC3F7), fontSize = 11.sp)
                         }
                         IconButton(onClick = {

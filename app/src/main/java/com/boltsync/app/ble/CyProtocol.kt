@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -270,37 +272,112 @@ object CyProtocol {
 
     fun dialFinishPacket(): ByteArray = hexToBytes("BC330000FFFF")
 
+    private fun encodeDevBmpBgra(bmp: Bitmap): ByteArray {
+        val w = bmp.width
+        val h = bmp.height
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val payloadLen = 12 + pixels.size * 4
+        val buf = ByteBuffer.allocate(8 + payloadLen).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x04.toByte())
+        buf.put(0x01.toByte())
+        buf.put((payloadLen and 0xFF).toByte())
+        buf.put(((payloadLen ushr 8) and 0xFF).toByte())
+        buf.put(((payloadLen ushr 16) and 0xFF).toByte())
+        buf.put((w and 0xFF).toByte())
+        buf.put((((w ushr 8) and 0x0F) or ((h and 0x0F) shl 4)).toByte())
+        buf.put(((h ushr 4) and 0xFF).toByte())
+        buf.put('P'.code.toByte())
+        buf.put('B'.code.toByte())
+        buf.put('M'.code.toByte())
+        buf.put(0x00.toByte())
+        buf.put(4.toByte())
+        buf.put(4.toByte())
+        buf.putShort(w.toShort())
+        buf.putShort(h.toShort())
+        buf.putShort(0.toShort())
+        for (px in pixels) buf.putInt(px)
+        return buf.array()
+    }
+
+    private fun renderClockGlyph(text: String, w: Int, h: Int, colorArgb: Int, theme: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val tf = when (theme) {
+            1 -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            2 -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            3 -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+            4 -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+            else -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            textSize = h * 0.82f
+            textAlign = Paint.Align.CENTER
+            typeface = tf
+            setShadowLayer(h * 0.08f, 0f, h * 0.04f, 0xCC000000.toInt())
+        }
+        val fm = paint.fontMetrics
+        val cy = (h / 2f) - ((fm.ascent + fm.descent) / 2f)
+        canvas.drawText(text, w / 2f, cy, paint)
+        return bmp
+    }
+
     fun buildNativeAnimatedClockBin(
         frames: List<Bitmap>,
         intervalMs: Int = 200,
         thumb: Bitmap? = null,
-        resolution: Int = 466
+        resolution: Int = 466,
+        animSize: Int = resolution,
+        timeColor: Int = 0xFFFFFFFF.toInt(),
+        timeTheme: Int = 0,
+        timePos: Int = 0
     ): Pair<String, ByteArray> {
         val clockId = 10000 // 0x2710 <= 49999 -> /1:/res/Clock10000_res
         val resName = "Clock${clockId}_res"
         val safeIntervalMs = intervalMs.coerceAtLeast(200)
+        val boxSize = animSize.coerceIn(120, resolution)
 
         val firstFrame = frames.firstOrNull() ?: Bitmap.createBitmap(resolution, resolution, Bitmap.Config.ARGB_8888)
         val thumbBmp = thumb ?: cropWithTransform(firstFrame, 300, 300)
         val thumbAbm = buildAbmBinFromCropped(thumbBmp)
 
         val frameAbms = frames.map { frame ->
-            val cropped = if (frame.width == resolution && frame.height == resolution) frame else cropWithTransform(frame, resolution, resolution)
+            val cropped = if (frame.width == boxSize && frame.height == boxSize) frame else cropWithTransform(frame, boxSize, boxSize)
             buildAbmBinFromCropped(cropped)
+        }
+
+        val dw = (resolution * 0.095f).toInt().coerceAtLeast(32)
+        val dh = (resolution * 0.145f).toInt().coerceAtLeast(48)
+        val cw = (dw * 0.48f).toInt().coerceAtLeast(16)
+        val digitBlobs = (0..9).map { d ->
+            val g = renderClockGlyph(d.toString(), dw, dh, timeColor, timeTheme)
+            encodeDevBmpBgra(g).also { g.recycle() }
+        }
+        val colonBlob = renderClockGlyph(":", cw, dh, timeColor, timeTheme).let { g ->
+            encodeDevBmpBgra(g).also { g.recycle() }
         }
 
         val thumbStart = 0x20
         val thumbLen = thumbAbm.size
-
         var cursor = thumbStart + thumbLen
+
         val frameOffsets = mutableListOf<Pair<Int, Int>>()
         for (fAbm in frameAbms) {
             frameOffsets.add(cursor to fAbm.size)
             cursor += fAbm.size
         }
-        val infoStartAddr = cursor
 
-        val infoBlock = ByteArrayOutputStream(28 + frameOffsets.size * 8)
+        val digitOffsets = mutableListOf<Pair<Int, Int>>()
+        for (db in digitBlobs) {
+            digitOffsets.add(cursor to db.size)
+            cursor += db.size
+        }
+        val colonEntry = cursor to colonBlob.size
+        cursor += colonBlob.size
+
+        val infoStartAddr = cursor
+        val infoBlock = ByteArrayOutputStream(1024)
         fun writeU32BE(out: ByteArrayOutputStream, v: Int) {
             out.write((v ushr 24) and 0xFF)
             out.write((v ushr 16) and 0xFF)
@@ -308,16 +385,61 @@ object CyProtocol {
             out.write(v and 0xFF)
         }
 
-        // Layer 0: drawType = 20 (streaming), dataType = 52 (DATA_TYPE_ANIMAL_COUNTER)
+        // Layer 0: Animated GIF (drawType=20 streaming, dataType=52 ANIMAL_COUNTER, centered)
         writeU32BE(infoBlock, 20)
         writeU32BE(infoBlock, 52)
         writeU32BE(infoBlock, safeIntervalMs)
-        writeU32BE(infoBlock, 0)
-        writeU32BE(infoBlock, 0)
-        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, 1)
+        writeU32BE(infoBlock, resolution / 2)
+        writeU32BE(infoBlock, resolution / 2)
         writeU32BE(infoBlock, frameOffsets.size)
-
         for ((absOff, len) in frameOffsets) {
+            writeU32BE(infoBlock, absOff)
+            writeU32BE(infoBlock, len)
+        }
+
+        val totalClockW = dw * 4 + cw
+        val x0 = when (timePos) {
+            3 -> (resolution * 0.08f).toInt()
+            4 -> resolution - totalClockW - (resolution * 0.08f).toInt()
+            else -> (resolution - totalClockW) / 2
+        }
+        val y0 = when (timePos) {
+            1 -> (resolution * 0.14f).toInt()
+            2 -> (resolution * 0.68f).toInt()
+            else -> (resolution - dh) / 2
+        }
+
+        // Layer 1: Hour (drawType=1, dataType=11)
+        writeU32BE(infoBlock, 1)
+        writeU32BE(infoBlock, 11)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, x0)
+        writeU32BE(infoBlock, y0)
+        writeU32BE(infoBlock, 10)
+        for ((absOff, len) in digitOffsets) {
+            writeU32BE(infoBlock, absOff)
+            writeU32BE(infoBlock, len)
+        }
+
+        // Layer 2: Colon (drawType=20, dataType=0)
+        writeU32BE(infoBlock, 20)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, x0 + dw * 2)
+        writeU32BE(infoBlock, y0)
+        writeU32BE(infoBlock, 1)
+        writeU32BE(infoBlock, colonEntry.first)
+        writeU32BE(infoBlock, colonEntry.second)
+
+        // Layer 3: Minute (drawType=1, dataType=12)
+        writeU32BE(infoBlock, 1)
+        writeU32BE(infoBlock, 12)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, x0 + dw * 2 + cw)
+        writeU32BE(infoBlock, y0)
+        writeU32BE(infoBlock, 10)
+        for ((absOff, len) in digitOffsets) {
             writeU32BE(infoBlock, absOff)
             writeU32BE(infoBlock, len)
         }
@@ -333,6 +455,8 @@ object CyProtocol {
         writeU32BE(fileOut, infoStartAddr)
         fileOut.write(thumbAbm)
         for (fAbm in frameAbms) fileOut.write(fAbm)
+        for (db in digitBlobs) fileOut.write(db)
+        fileOut.write(colonBlob)
         fileOut.write(infoBytes)
 
         return resName to fileOut.toByteArray()
