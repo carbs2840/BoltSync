@@ -1,7 +1,7 @@
+package com.boltsync.app
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.provider.OpenableColumns
-package com.boltsync.app
 
 import android.content.Context
 import android.content.Intent
