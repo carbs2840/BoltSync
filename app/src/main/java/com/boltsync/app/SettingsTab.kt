@@ -177,12 +177,13 @@ fun SettingsTab(ble: WatchBleManager) {
                         otaMsg = "Failed to read file"
                         return@launch
                     }
-                    val fileName = runCatching {
+                    val rawName = runCatching {
                         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                             val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                             if (cursor.moveToFirst() && nameIdx != -1) cursor.getString(nameIdx) else null
                         }
                     }.getOrNull() ?: "TEMP.bin"
+                    val fileName = if (rawName.contains("sdfs", ignoreCase = true)) "sdfs_k.bin" else "TEMP.bin"
 
                     otaMsg = "Flashing $fileName (${bytes.size / 1024} KB) over BLE..."
                     ble.pushWatchFaceFiles(
