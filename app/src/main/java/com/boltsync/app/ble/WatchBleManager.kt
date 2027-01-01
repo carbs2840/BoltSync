@@ -21,6 +21,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.LinkedList
 import java.util.Locale
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 @SuppressLint("MissingPermission")
@@ -143,6 +144,12 @@ class WatchBleManager private constructor(private val context: Context) {
 
     private val _pushStatus = MutableStateFlow("")
     val pushStatus: StateFlow<String> = _pushStatus
+
+    private var isOtaActive = false
+    private var otaBytes: ByteArray = byteArrayOf()
+    private var otaUnitSize = 256
+    private val otaRxBuf = ByteArrayOutputStream()
+    private var otaBytesSent = 0L
 
     private val pendingPushFiles = mutableListOf<Pair<String, ByteArray>>()
     private var pushFileIndex = 0
@@ -295,6 +302,9 @@ class WatchBleManager private constructor(private val context: Context) {
     }
 
     private fun resetDialPushState() {
+        isOtaActive = false
+        otaBytes = byteArrayOf()
+        otaRxBuf.reset()
         isPushingDial = false
         waitingForInitAck = false
         waitingForVerify = false
@@ -379,7 +389,18 @@ class WatchBleManager private constructor(private val context: Context) {
                     log("Normal notify enabled")
                     enableNotify(g, CyProtocol.SERVICE_FILE, CyProtocol.CHAR_FILE_NOTIFY)
                 } else if (charUuid == CyProtocol.CHAR_FILE_NOTIFY) {
-                    log("File notify enabled -> Reading device info...")
+                    val hasOta = g.getService(CyProtocol.SERVICE_OTA)?.getCharacteristic(CyProtocol.CHAR_OTA_NOTIFY) != null
+                    if (hasOta) {
+                        log("File notify enabled -> Enabling OTA notify...")
+                        enableNotify(g, CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_NOTIFY)
+                    } else {
+                        log("File notify enabled -> Reading device info...")
+                        _isConnected.value = true
+                        _connState.value = "Connected (${savedName()})"
+                        readDeviceInfoChain(g, handshakeAfter = true)
+                    }
+                } else if (charUuid == CyProtocol.CHAR_OTA_NOTIFY) {
+                    log("OTA notify enabled -> Reading device info...")
                     _isConnected.value = true
                     _connState.value = "Connected (${savedName()})"
                     readDeviceInfoChain(g, handshakeAfter = true)
@@ -614,6 +635,125 @@ class WatchBleManager private constructor(private val context: Context) {
             mainHandler.postDelayed({ sendNormal(CyProtocol.packWeatherData(day)) }, (idx + 1) * 40L)
         }
         log("Queued Weather Switch + ${minOf(days.size, 5)} weather days")
+    }
+
+
+    fun startActionsOta(aotaBytes: ByteArray) {
+        val g = gatt ?: return
+        if (!_isConnected.value || isPushingDial || isOtaActive) return
+        if (g.getService(CyProtocol.SERVICE_OTA)?.getCharacteristic(CyProtocol.CHAR_OTA_WRITE) == null) {
+            _pushStatus.value = "Watch OTA BLE service (e49a25f8) not found!"
+            return
+        }
+        if (aotaBytes.size < 0x800 || aotaBytes.copyOfRange(0, 4).toString(Charsets.US_ASCII) != "AOTA") {
+            _pushStatus.value = "Invalid firmware: select ota_patched_V1.03.11.bin (AOTA)"
+            return
+        }
+        g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        isOtaActive = true
+        otaBytes = aotaBytes
+        otaUnitSize = 256
+        otaBytesSent = 0L
+        otaRxBuf.reset()
+        _pushProgress.value = 0f
+        _pushStatus.value = "Requesting Watch OTA upgrade..."
+        log("Actions OTA start: ${aotaBytes.size} bytes")
+        enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaRequestUpgrade())
+    }
+
+    private fun parseTlvs(buf: ByteArray, start: Int, end: Int): Map<Int, ByteArray> {
+        val map = LinkedHashMap<Int, ByteArray>()
+        var i = start
+        while (i + 3 <= end) {
+            val t = buf[i].toInt() and 0xFF
+            val l = (buf[i + 1].toInt() and 0xFF) or ((buf[i + 2].toInt() and 0xFF) shl 8)
+            i += 3
+            if (i + l > end) break
+            map[t] = buf.copyOfRange(i, i + l)
+            i += l
+        }
+        return map
+    }
+
+    private fun handleOtaNotify(value: ByteArray) {
+        if (!isOtaActive) return
+        otaRxBuf.write(value)
+        while (true) {
+            val buf = otaRxBuf.toByteArray()
+            if (buf.size < 5) break
+            if ((buf[0].toInt() and 0xFF) != 0x09) {
+                log("OTA bad svc_id: ${CyProtocol.bytesToHex(buf)}")
+                otaRxBuf.reset()
+                break
+            }
+            val cmdId = buf[1].toInt() and 0xFF
+            val paramLen = (buf[3].toInt() and 0xFF) or ((buf[4].toInt() and 0xFF) shl 8)
+            val totalLen = 5 + paramLen
+            if (buf.size < totalLen) break
+            val tlvs = parseTlvs(buf, 5, totalLen)
+            val rem = if (buf.size > totalLen) buf.copyOfRange(totalLen, buf.size) else byteArrayOf()
+            otaRxBuf.reset()
+            if (rem.isNotEmpty()) otaRxBuf.write(rem)
+
+            when (cmdId) {
+                0x01 -> {
+                    val err = tlvs[0x7F]?.let { if (it.size >= 4) u32LE(it, 0) else 0L } ?: 0L
+                    log("OTA CMD 0x01 reply: err=$err (0x${err.toString(16)})")
+                    if (err == 100000L || err == 0L) {
+                        _pushStatus.value = "OTA accepted -> negotiating MTU..."
+                        enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaNegotiation())
+                    } else {
+                        _pushStatus.value = "Watch rejected OTA request (err=$err)"
+                        _pushProgress.value = null
+                        resetDialPushState()
+                    }
+                }
+                0x02 -> {
+                    otaUnitSize = tlvs[0x03]?.let { if (it.size >= 2) u16LE(it, 0) else 256 } ?: 256
+                    log("OTA CMD 0x02 reply: unitSize=$otaUnitSize")
+                    _pushStatus.value = "OTA negotiated (unit=$otaUnitSize) -> starting stream..."
+                    enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaNegotiationResult(true))
+                }
+                0x03 -> {
+                    val off = tlvs[0x01]?.let { if (it.size >= 4) u32LE(it, 0).toInt() else 0 } ?: 0
+                    val len = tlvs[0x02]?.let { if (it.size >= 4) u32LE(it, 0).toInt() else 0 } ?: 0
+                    log("OTA watch requests offset=0x${off.toString(16)} len=$len")
+                    if (off < 0 || off + len > otaBytes.size) {
+                        _pushStatus.value = "Watch requested out-of-range OTA offset!"
+                        resetDialPushState()
+                        return
+                    }
+                    val maxPayload = minOf(otaUnitSize - 5, negotiatedMtu - 13).coerceIn(20, 230)
+                    var pos = off
+                    val end = off + len
+                    var psn = 0
+                    while (pos < end) {
+                        val n = minOf(maxPayload, end - pos)
+                        val chunk = otaBytes.copyOfRange(pos, pos + n)
+                        enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaDataPacketWithCrc(psn, chunk))
+                        psn = (psn + 1) and 0xFF
+                        pos += n
+                    }
+                    otaBytesSent += len
+                    val frac = (otaBytesSent.toFloat() / otaBytes.size.coerceAtLeast(1)).coerceIn(0f, 0.99f)
+                    _pushProgress.value = frac
+                    _pushStatus.value = "Flashing OTA: ${(frac * 100).toInt()}% (offset 0x${off.toString(16)})"
+                }
+                0x06 -> {
+                    val valid = tlvs[0x01]?.firstOrNull()?.toInt() ?: 0
+                    log("OTA CMD 0x06 report valid=$valid")
+                    if (valid == 1) {
+                        _pushProgress.value = 1f
+                        _pushStatus.value = "OTA verified! Watch is rebooting to install..."
+                    } else {
+                        _pushProgress.value = null
+                        _pushStatus.value = "Watch rejected OTA image (valid=$valid / board or CRC mismatch)"
+                    }
+                    resetDialPushState()
+                }
+                else -> log("OTA unknown cmd 0x${cmdId.toString(16)} len=$paramLen")
+            }
+        }
     }
 
     fun pushWatchFaceFiles(
@@ -936,6 +1076,8 @@ class WatchBleManager private constructor(private val context: Context) {
                     }
                 }
             }
+        } else if (uuid == CyProtocol.CHAR_OTA_NOTIFY) {
+            handleOtaNotify(value)
         } else if (uuid == CyProtocol.CHAR_FILE_NOTIFY) {
             log("RX <- $hex")
             if (isPushingDial && value.size >= 2 && (value[0].toInt() and 0xFF) == 0xBC) {

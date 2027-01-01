@@ -54,6 +54,8 @@ fun SettingsTab(ble: WatchBleManager) {
     val hardwareRev by ble.hardwareRev.collectAsState()
     val softwareRev by ble.softwareRev.collectAsState()
     val watchSpecs by ble.watchSpecs.collectAsState()
+    val otaProgress by ble.pushProgress.collectAsState()
+    val otaStatus by ble.pushStatus.collectAsState()
 
     var fwdNotifs by remember { mutableStateOf(prefs.getBoolean("fwd_notifs", true)) }
     var allowAllApps by remember { mutableStateOf(prefs.getBoolean("notif_allow_all", false)) }
@@ -185,11 +187,12 @@ fun SettingsTab(ble: WatchBleManager) {
                     }.getOrNull() ?: "TEMP.bin"
                     val fileName = if (rawName.contains("sdfs", ignoreCase = true)) "sdfs_k.bin" else "TEMP.bin"
 
-                    otaMsg = "Flashing $fileName (${bytes.size / 1024} KB) over BLE..."
-                    ble.pushWatchFaceFiles(
-                        listOf(fileName to bytes),
-                        refreshDials = true
-                    )
+                    if (bytes.size >= 4 && bytes.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "AOTA") {
+                        otaMsg = "Starting Actions OTA (${bytes.size / 1024} KB)..."
+                        ble.startActionsOta(bytes)
+                    } else {
+                        otaMsg = "Not an AOTA firmware file! Select ota_patched_V1.03.11.bin"
+                    }
                 }
             }
 
@@ -208,6 +211,8 @@ fun SettingsTab(ble: WatchBleManager) {
                         OutlinedButton(enabled = isConnected, onClick = { binPicker.launch("*/*") }) { Text("⚡ Flash .bin Firmware") }
                     }
                     if (otaMsg.isNotEmpty()) Text(otaMsg, fontSize = 12.sp, color = Color(0xFF81C784))
+                    if (otaStatus.isNotEmpty()) Text(otaStatus, fontSize = 12.sp, color = Color(0xFF4FC3F7))
+                    otaProgress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) }
                 }
             }
         }

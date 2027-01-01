@@ -14,6 +14,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.CRC32
 
 object CyProtocol {
     val SERVICE_DEVICE_INFO: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
@@ -29,6 +30,10 @@ object CyProtocol {
     val SERVICE_FILE: UUID = UUID.fromString("de5bf728-d711-4e47-af26-65e3012a5dc7")
     val CHAR_FILE_WRITE: UUID = UUID.fromString("de5bf72a-d711-4e47-af26-65e3012a5dc7")
     val CHAR_FILE_NOTIFY: UUID = UUID.fromString("de5bf729-d711-4e47-af26-65e3012a5dc7")
+
+    val SERVICE_OTA: UUID = UUID.fromString("e49a25f8-f69a-11e8-8eb2-f2801f1b9fd1")
+    val CHAR_OTA_WRITE: UUID = UUID.fromString("e49a25e0-f69a-11e8-8eb2-f2801f1b9fd1")
+    val CHAR_OTA_NOTIFY: UUID = UUID.fromString("e49a28e1-f69a-11e8-8eb2-f2801f1b9fd1")
 
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
@@ -721,6 +726,56 @@ object CyProtocol {
         wrapper[6] = (((height ushr 8) and 0x0F) or ((width and 0x0F) shl 4)).toByte()
         wrapper[7] = ((width ushr 4) and 0xFF).toByte()
         return wrapper + ab2Bytes
+    }
+
+
+    fun crc32Bytes(data: ByteArray): Int {
+        val crc = CRC32()
+        crc.update(data)
+        return crc.value.toInt()
+    }
+
+    fun buildOtaTlv(type: Int, value: ByteArray): ByteArray {
+        val out = ByteArray(3 + value.size)
+        out[0] = type.toByte()
+        out[1] = (value.size and 0xFF).toByte()
+        out[2] = ((value.size ushr 8) and 0xFF).toByte()
+        System.arraycopy(value, 0, out, 3, value.size)
+        return out
+    }
+
+    fun buildOtaCmd(cmdId: Int, payload: ByteArray = byteArrayOf()): ByteArray {
+        val out = ByteArray(5 + payload.size)
+        out[0] = 0x09
+        out[1] = cmdId.toByte()
+        out[2] = 0x80.toByte()
+        out[3] = (payload.size and 0xFF).toByte()
+        out[4] = ((payload.size ushr 8) and 0xFF).toByte()
+        if (payload.isNotEmpty()) System.arraycopy(payload, 0, out, 5, payload.size)
+        return out
+    }
+
+    fun buildOtaRequestUpgrade(): ByteArray {
+        val tlv9 = buildOtaTlv(0x09, byteArrayOf(0x01))
+        val tlvA = buildOtaTlv(0x0A, byteArrayOf(0x00, 0x00, 0x00, 0x00))
+        return buildOtaCmd(0x01, tlv9 + tlvA)
+    }
+
+    fun buildOtaNegotiation(): ByteArray = buildOtaCmd(0x02)
+
+    fun buildOtaNegotiationResult(accept: Boolean = true): ByteArray =
+        buildOtaCmd(0x09, buildOtaTlv(0x01, byteArrayOf(if (accept) 1 else 0)))
+
+    fun buildOtaDataPacketWithCrc(psn: Int, chunk: ByteArray): ByteArray {
+        val crc = crc32Bytes(chunk)
+        val payload = ByteArray(5 + chunk.size)
+        payload[0] = (psn and 0xFF).toByte()
+        payload[1] = (crc and 0xFF).toByte()
+        payload[2] = ((crc ushr 8) and 0xFF).toByte()
+        payload[3] = ((crc ushr 16) and 0xFF).toByte()
+        payload[4] = ((crc ushr 24) and 0xFF).toByte()
+        System.arraycopy(chunk, 0, payload, 5, chunk.size)
+        return buildOtaCmd(0x0B, payload)
     }
 
     fun bytesToHex(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it.toInt() and 0xFF) }
