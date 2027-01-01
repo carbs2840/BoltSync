@@ -125,7 +125,7 @@ fun BoltSyncApp(ble: WatchBleManager) {
                                 when (overlayScreen) {
                                     "settings" -> "Settings & Updates"
                                     "logs" -> "Live BLE Console"
-                                    else -> "BoltSync v${BuildConfig.VERSION_NAME}"
+                                    else -> "BoltSync v${BuildConfig.VERSION_NAME}.${BuildConfig.BUILD_RUN}"
                                 },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 17.sp

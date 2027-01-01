@@ -490,7 +490,7 @@ class WatchBleManager private constructor(private val context: Context) {
             writeQueue.poll(); log("Missing char ${op.charUuid}"); drainWriteQueue(); return
         }
         isWriting = true
-        if (op.retries == 0 && (!isPushingDial || op.data.size <= 32)) {
+        if (op.retries == 0 && ((!isPushingDial && !isOtaActive) || op.data.size <= 32)) {
             log("TX -> ${CyProtocol.bytesToHex(op.data)}")
         }
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -656,9 +656,15 @@ class WatchBleManager private constructor(private val context: Context) {
         otaBytesSent = 0L
         otaRxBuf.reset()
         _pushProgress.value = 0f
-        _pushStatus.value = "Requesting Watch OTA upgrade..."
-        log("Actions OTA start: ${aotaBytes.size} bytes")
-        enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaRequestUpgrade())
+        _pushStatus.value = "Waking Watch OTA service (CMD 19)..."
+        log("Actions OTA start: ${aotaBytes.size} bytes -> sending CMD 19")
+        sendNormal(CyProtocol.packCommand(19))
+        mainHandler.postDelayed({
+            if (isOtaActive) {
+                _pushStatus.value = "Requesting Watch OTA upgrade..."
+                enqueueWrite(CyProtocol.SERVICE_OTA, CyProtocol.CHAR_OTA_WRITE, CyProtocol.buildOtaRequestUpgrade())
+            }
+        }, 450L)
     }
 
     private fun parseTlvs(buf: ByteArray, start: Int, end: Int): Map<Int, ByteArray> {
