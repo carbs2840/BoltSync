@@ -360,9 +360,9 @@ object CyProtocol {
             buildAbmBinFromCropped(cropped)
         }
 
-        val dw = (resolution * 0.095f).toInt().coerceAtLeast(32)
-        val dh = (resolution * 0.145f).toInt().coerceAtLeast(48)
-        val cw = (dw * 0.52f).toInt().coerceAtLeast(18)
+        val dw = (resolution * 0.082f).toInt().coerceAtLeast(30)
+        val dh = (resolution * 0.125f).toInt().coerceAtLeast(44)
+        val cw = (dw * 0.52f).toInt().coerceAtLeast(16)
         val digitBlobs = (0..9).map { d ->
             val g = renderClockGlyph(d.toString(), dw, dh, timeColor, timeTheme)
             encodeDevBmpBgra(g).also { g.recycle() }
@@ -376,19 +376,22 @@ object CyProtocol {
         var cursor = thumbStart + thumbLen
 
         val imgStartAddr = cursor
-        val imgLength = colonBlob.size
+        var resCursor = 0
+        val colonOffInRes = resCursor
+        resCursor += colonBlob.size
+
+        val digitOffsInRes = mutableListOf<Pair<Int, Int>>()
+        for (db in digitBlobs) {
+            digitOffsInRes.add(resCursor to db.size)
+            resCursor += db.size
+        }
+        val imgLength = resCursor
         cursor += imgLength
 
         val frameOffsets = mutableListOf<Pair<Int, Int>>()
         for (fAbm in frameAbms) {
             frameOffsets.add(cursor to fAbm.size)
             cursor += fAbm.size
-        }
-
-        val digitOffsets = mutableListOf<Pair<Int, Int>>()
-        for (db in digitBlobs) {
-            digitOffsets.add(cursor to db.size)
-            cursor += db.size
         }
 
         val infoStartAddr = cursor
@@ -425,15 +428,15 @@ object CyProtocol {
             else -> (resolution - dh) / 2
         }
 
-        // Layer 1: Hour (drawType=1, dataType=11)
+        // Layer 1: Hour (drawType=1 in res_data, dataType=11)
         writeU32BE(infoBlock, 1)
         writeU32BE(infoBlock, 11)
         writeU32BE(infoBlock, 0)
         writeU32BE(infoBlock, x0)
         writeU32BE(infoBlock, y0)
         writeU32BE(infoBlock, 10)
-        for ((absOff, len) in digitOffsets) {
-            writeU32BE(infoBlock, absOff)
+        for ((relOff, len) in digitOffsInRes) {
+            writeU32BE(infoBlock, relOff)
             writeU32BE(infoBlock, len)
         }
 
@@ -444,18 +447,18 @@ object CyProtocol {
         writeU32BE(infoBlock, x0 + dw * 2)
         writeU32BE(infoBlock, y0)
         writeU32BE(infoBlock, 1)
-        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, colonOffInRes)
         writeU32BE(infoBlock, colonBlob.size)
 
-        // Layer 3: Minute (drawType=1, dataType=12)
+        // Layer 3: Minute (drawType=1 in res_data, dataType=12)
         writeU32BE(infoBlock, 1)
         writeU32BE(infoBlock, 12)
         writeU32BE(infoBlock, 0)
         writeU32BE(infoBlock, x0 + dw * 2 + cw)
         writeU32BE(infoBlock, y0)
         writeU32BE(infoBlock, 10)
-        for ((absOff, len) in digitOffsets) {
-            writeU32BE(infoBlock, absOff)
+        for ((relOff, len) in digitOffsInRes) {
+            writeU32BE(infoBlock, relOff)
             writeU32BE(infoBlock, len)
         }
 
@@ -470,8 +473,8 @@ object CyProtocol {
         writeU32BE(fileOut, infoStartAddr)
         fileOut.write(thumbAbm)
         fileOut.write(colonBlob)
-        for (fAbm in frameAbms) fileOut.write(fAbm)
         for (db in digitBlobs) fileOut.write(db)
+        for (fAbm in frameAbms) fileOut.write(fAbm)
         fileOut.write(infoBytes)
 
         return resName to fileOut.toByteArray()
