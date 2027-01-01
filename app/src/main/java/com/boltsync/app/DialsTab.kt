@@ -512,7 +512,7 @@ fun DialsTab(ble: WatchBleManager) {
                             val idNum = dialId.toLongOrNull(16)?.toInt() ?: 0
                             val clockId = idNum and 0xFFFF
                             val resName = "Clock${clockId}_res"
-                            ble.pushWatchFaceFiles(listOf(resName to "BADMAGIC                        ".toByteArray(Charsets.US_ASCII)), refreshDials = true)
+                            ble.sendNormal(CyProtocol.packDeleteDial(dialId)); ble.sendNormal(CyProtocol.packGetAllDials())
                         } else {
                             ble.sendNormal(CyProtocol.packDeleteDial(dialId))
                         }
