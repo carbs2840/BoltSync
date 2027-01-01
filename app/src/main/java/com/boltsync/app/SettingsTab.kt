@@ -1,3 +1,6 @@
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.provider.OpenableColumns
 package com.boltsync.app
 
 import android.content.Context
@@ -162,9 +165,36 @@ fun SettingsTab(ble: WatchBleManager) {
         }
 
         item {
+            var otaMsg by remember { mutableStateOf("") }
+            val binPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    otaMsg = "Reading firmware file..."
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }
+                    if (bytes == null || bytes.isEmpty()) {
+                        otaMsg = "Failed to read file"
+                        return@launch
+                    }
+                    val fileName = runCatching {
+                        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (cursor.moveToFirst() && nameIdx != -1) cursor.getString(nameIdx) else null
+                        }
+                    }.getOrNull() ?: "TEMP.bin"
+
+                    otaMsg = "Flashing $fileName (${bytes.size / 1024} KB) over BLE..."
+                    ble.pushWatchFaceFiles(
+                        listOf(fileName to bytes),
+                        refreshDials = true
+                    )
+                }
+            }
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Watch Firmware Info", style = MaterialTheme.typography.titleMedium)
+                    Text("Watch Firmware Info & BLE Flasher", style = MaterialTheme.typography.titleMedium)
                     Text("Status: ${if (isConnected) "Connected" else "Not connected"}", fontSize = 13.sp)
                     if (modelNumber.isNotEmpty()) Text("Model: $modelNumber", fontSize = 13.sp)
                     if (firmware.isNotEmpty()) Text("Firmware: $firmware", fontSize = 13.sp, color = Color(0xFF81C784))
@@ -172,7 +202,11 @@ fun SettingsTab(ble: WatchBleManager) {
                     if (softwareRev.isNotEmpty()) Text("Software: $softwareRev", fontSize = 13.sp)
                     if (watchSpecs.isNotEmpty()) Text(watchSpecs, fontSize = 13.sp, color = Color(0xFF4FC3F7))
 
-                    Button(enabled = isConnected, onClick = { ble.refreshWatchFirmwareInfo() }) { Text("Refresh Watch Specs") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = isConnected, onClick = { ble.refreshWatchFirmwareInfo() }) { Text("Refresh Specs") }
+                        OutlinedButton(enabled = isConnected, onClick = { binPicker.launch("*/*") }) { Text("⚡ Flash .bin Firmware") }
+                    }
+                    if (otaMsg.isNotEmpty()) Text(otaMsg, fontSize = 12.sp, color = Color(0xFF81C784))
                 }
             }
         }
