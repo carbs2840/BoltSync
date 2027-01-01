@@ -508,7 +508,14 @@ fun DialsTab(ble: WatchBleManager) {
                             Text(if (dialId == currentDial) "Active on watch" else "Tap to switch", color = if (dialId == currentDial) Color(0xFF81C784) else Color(0xFF4FC3F7), fontSize = 11.sp)
                         }
                         IconButton(onClick = {
+                            if (!dialId.startsWith("800D", ignoreCase = true)) {
+                            val idNum = dialId.toLongOrNull(16)?.toInt() ?: 0
+                            val clockId = idNum and 0xFFFF
+                            val resName = "Clock${clockId}_res"
+                            ble.pushWatchFaceFiles(listOf(resName to byteArrayOf()), refreshDials = true)
+                        } else {
                             ble.sendNormal(CyProtocol.packDeleteDial(dialId))
+                        }
                             ble.sendNormal(CyProtocol.packGetAllDials())
                         }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Delete Dial", tint = Color(0xFFEF5350))
