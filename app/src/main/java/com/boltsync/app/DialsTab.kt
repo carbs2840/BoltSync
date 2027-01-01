@@ -71,7 +71,7 @@ fun DialsTab(ble: WatchBleManager) {
     var gifFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var gifIntervalMs by remember { mutableIntStateOf(200) }
     var gifMaxFrames by remember { mutableIntStateOf(10) }
-    var gifFastSize by remember { mutableStateOf(true) }
+    var gifFastSize by remember { mutableStateOf(false) }
     var currentAnimFrame by remember { mutableIntStateOf(0) }
 
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("dial_zoom", 1f)) }

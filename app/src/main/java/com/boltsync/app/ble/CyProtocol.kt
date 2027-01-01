@@ -303,6 +303,19 @@ object CyProtocol {
     private fun renderClockGlyph(text: String, w: Int, h: Int, colorArgb: Int, theme: Int): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        if (text == ":") {
+            val r = (w * 0.22f).coerceAtLeast(3.5f)
+            val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC000000.toInt() }
+            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorArgb }
+            val cy1 = h * 0.34f
+            val cy2 = h * 0.66f
+            val cx = w / 2f
+            canvas.drawCircle(cx, cy1 + r * 0.3f, r * 1.15f, shadow)
+            canvas.drawCircle(cx, cy2 + r * 0.3f, r * 1.15f, shadow)
+            canvas.drawCircle(cx, cy1, r, dot)
+            canvas.drawCircle(cx, cy2, r, dot)
+            return bmp
+        }
         val tf = when (theme) {
             1 -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
             2 -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -349,7 +362,7 @@ object CyProtocol {
 
         val dw = (resolution * 0.095f).toInt().coerceAtLeast(32)
         val dh = (resolution * 0.145f).toInt().coerceAtLeast(48)
-        val cw = (dw * 0.48f).toInt().coerceAtLeast(16)
+        val cw = (dw * 0.52f).toInt().coerceAtLeast(18)
         val digitBlobs = (0..9).map { d ->
             val g = renderClockGlyph(d.toString(), dw, dh, timeColor, timeTheme)
             encodeDevBmpBgra(g).also { g.recycle() }
@@ -362,6 +375,10 @@ object CyProtocol {
         val thumbLen = thumbAbm.size
         var cursor = thumbStart + thumbLen
 
+        val imgStartAddr = cursor
+        val imgLength = colonBlob.size
+        cursor += imgLength
+
         val frameOffsets = mutableListOf<Pair<Int, Int>>()
         for (fAbm in frameAbms) {
             frameOffsets.add(cursor to fAbm.size)
@@ -373,8 +390,6 @@ object CyProtocol {
             digitOffsets.add(cursor to db.size)
             cursor += db.size
         }
-        val colonEntry = cursor to colonBlob.size
-        cursor += colonBlob.size
 
         val infoStartAddr = cursor
         val infoBlock = ByteArrayOutputStream(1024)
@@ -422,15 +437,15 @@ object CyProtocol {
             writeU32BE(infoBlock, len)
         }
 
-        // Layer 2: Colon (drawType=20, dataType=0)
-        writeU32BE(infoBlock, 20)
+        // Layer 2: Colon (drawType=0 in res_data, dataType=0)
+        writeU32BE(infoBlock, 0)
         writeU32BE(infoBlock, 0)
         writeU32BE(infoBlock, 0)
         writeU32BE(infoBlock, x0 + dw * 2)
         writeU32BE(infoBlock, y0)
         writeU32BE(infoBlock, 1)
-        writeU32BE(infoBlock, colonEntry.first)
-        writeU32BE(infoBlock, colonEntry.second)
+        writeU32BE(infoBlock, 0)
+        writeU32BE(infoBlock, colonBlob.size)
 
         // Layer 3: Minute (drawType=1, dataType=12)
         writeU32BE(infoBlock, 1)
@@ -450,13 +465,13 @@ object CyProtocol {
         writeU32BE(fileOut, 0x000D0000 or (clockId and 0xFFFF))
         writeU32BE(fileOut, thumbStart)
         writeU32BE(fileOut, thumbLen)
-        writeU32BE(fileOut, 0)
-        writeU32BE(fileOut, 0)
+        writeU32BE(fileOut, imgStartAddr)
+        writeU32BE(fileOut, imgLength)
         writeU32BE(fileOut, infoStartAddr)
         fileOut.write(thumbAbm)
+        fileOut.write(colonBlob)
         for (fAbm in frameAbms) fileOut.write(fAbm)
         for (db in digitBlobs) fileOut.write(db)
-        fileOut.write(colonBlob)
         fileOut.write(infoBytes)
 
         return resName to fileOut.toByteArray()
