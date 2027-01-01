@@ -652,7 +652,8 @@ class WatchBleManager private constructor(private val context: Context) {
         waitingForVerify = false
         _pushStatus.value = "Initializing $name (${bytes.size / 1024} KB)..."
         log("Dial init: $name (${bytes.size} bytes, ${currentChunks.size} slices)")
-        sendFileWrite(CyProtocol.buildDialInitPacket(name, bytes))
+        val isFirmware = name.equals("TEMP.bin", ignoreCase = true) || name.equals("sdfs_k.bin", ignoreCase = true)
+        sendFileWrite(CyProtocol.buildDialInitPacket(name, bytes, fileType = if (isFirmware) 2 else 1))
     }
 
     private fun sendNextDialChunk() {

@@ -228,13 +228,13 @@ object CyProtocol {
     fun packSetCurrentDial(dialHex: String): ByteArray =
         packCommand(CMD_SET_CURRENT_DIAL, null, hexToBytes(dialHex).reversedArray())
 
-    fun buildDialInitPacket(dialResName: String, fileBytes: ByteArray): ByteArray {
+    fun buildDialInitPacket(dialResName: String, fileBytes: ByteArray, fileType: Int = 1): ByteArray {
         val nameBytes = dialResName.toByteArray(Charsets.US_ASCII)
         val out = ByteArray(nameBytes.size + 16)
         out[0] = 0xBC.toByte(); out[1] = 0x31
         val innerLen = nameBytes.size + 10
         out[2] = (innerLen and 0xFF).toByte(); out[3] = ((innerLen shr 8) and 0xFF).toByte()
-        out[6] = 1
+        out[6] = fileType.toByte()
         val fileLen = fileBytes.size
         out[7] = (fileLen and 0xFF).toByte(); out[8] = ((fileLen shr 8) and 0xFF).toByte()
         out[9] = ((fileLen shr 16) and 0xFF).toByte(); out[10] = ((fileLen shr 24) and 0xFF).toByte()
